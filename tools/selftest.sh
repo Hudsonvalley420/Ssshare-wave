@@ -34,21 +34,20 @@ catch() { # the app's helper plays "the other device" and receives whatever the 
   return 1
 }
 
-tap_box() { # taps the box the sender's code is typed into
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
-  adb exec-out cat /sdcard/ui.xml > ui.xml
-  xy="$(python3 -c '
-import re, sys
-m = re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", open(sys.argv[1]).read())
-a = list(map(int, m.groups())) if m else []; print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2) if a else None' ui.xml)"
-  [ -n "$xy" ] || return 1
-  adb shell input tap $xy
-}
-tap_text() { # the exact words on a button or list entry; waits up to $2 seconds for it to show up, then taps it
-  for _ in $(seq 1 "${2:-20}"); do
+dump() { # reads what is on the screen into ui.xml
+  # These emulated phones run on slow machines, and their own home screen sometimes hangs and says so in a dialog
+  # that covers the app. That is the emulator, not the app: tap "Wait" and look again.
+  for _ in 1 2 3; do
     adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
     adb exec-out cat /sdcard/ui.xml > ui.xml
-    xy="$(python3 -c '
+    grep -q 'responding' ui.xml || return 0
+    xy="$(find_text Wait)"
+    [ -n "$xy" ] && adb shell input tap $xy
+    sleep 2
+  done
+}
+find_text() { # where on the screen the exact words are, if anywhere
+  python3 -c '
 import re, sys
 for m in re.finditer(r"<node [^>]*>", open(sys.argv[1]).read()):
     n = m.group(0)
@@ -56,15 +55,32 @@ for m in re.finditer(r"<node [^>]*>", open(sys.argv[1]).read()):
     b = re.search(r" bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
     if t and b and t.group(1) == sys.argv[2]:
         a = list(map(int, b.groups())); print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2); break
-' ui.xml "$1")"
+' ui.xml "$1"
+}
+tap_box() { # taps the box the sender's code is typed into; waits a little for it to show up
+  for _ in $(seq 1 10); do
+    dump
+    xy="$(python3 -c '
+import re, sys
+m = re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", open(sys.argv[1]).read())
+a = list(map(int, m.groups())) if m else []; print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2) if a else None' ui.xml)"
+    if [ -n "$xy" ]; then adb shell input tap $xy; return 0; fi
+    sleep 1
+  done
+  return 1
+}
+tap_text() { # the exact words on a button or list entry; waits up to $2 seconds for it to show up, then taps it
+  for _ in $(seq 1 "${2:-20}"); do
+    dump
+    xy="$(find_text "$1")"
     if [ -n "$xy" ]; then adb shell input tap $xy; return 0; fi
     sleep 1
   done
   return 1
 }
 on_screen() { # is this text anywhere on the screen
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
-  adb exec-out cat /sdcard/ui.xml | grep -q "$1"
+  dump
+  grep -q "$1" ui.xml
 }
 wait_screen() { # text, seconds: wait until the text is on the screen
   for _ in $(seq 1 "$2"); do
@@ -252,6 +268,8 @@ paired() { # sha256 of the file the app will share
 adb install -r app/build/outputs/apk/debug/app-debug.apk || exit 1
 # A person is asked once whether the app may show notifications. Nobody is here to answer, so answer yes up front.
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
+# The emulated phone's own apps sometimes hang on these slow machines. Keep their notices off the screen.
+adb shell settings put global hide_error_dialogs 1
 echo "Emulated phone: Android $(adb shell getprop ro.build.version.release | tr -d '\r'), API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 adb shell ip -4 addr | sed 's/^/net| /'
 adb logcat -c
