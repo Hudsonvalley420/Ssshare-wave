@@ -27,7 +27,9 @@ jobs:
         id: plain
         continue-on-error: true
         working-directory: upstream
-        run: GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o ../out/plain/fsend ./cmd/fsend
+        # -checklinkname=0: one of fsend's building blocks (anet, the part that lists network connections on Android) reaches into Go's
+        # network code in a way the Go linker refuses since Go 1.23 unless told otherwise. anet's own instructions ask for this flag.
+        run: GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags=-checklinkname=0 -o ../out/plain/fsend ./cmd/fsend
       - name: Build 2, with Android's own toolkit, so it can use Android's name lookups
         id: ndk
         continue-on-error: true
@@ -35,7 +37,7 @@ jobs:
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"; test -d "$NDK"
           export CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
-          GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -o ../out/ndk/fsend ./cmd/fsend
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags=-checklinkname=0 -o ../out/ndk/fsend ./cmd/fsend
       - name: Report
         run: |
           {
