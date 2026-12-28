@@ -181,6 +181,6 @@ left_alone "$sent" || exit 1
 adb shell cmd uimode night yes
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/.MainActivity > /dev/null
-sleep 5
+sleep 12   # a cold start on the emulator is slow, and the picture should show the app, not its opening fade
 shot 6-dark
 echo "SCREEN TESTS PASS"
