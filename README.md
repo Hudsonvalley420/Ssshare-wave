@@ -53,7 +53,7 @@ Every push runs the workflow in the **Actions** tab:
 
 1. Fetches fsend at the fixed commit, applies the patches and builds it with Android's own toolkit. It also collects
    the license of every part inside the program, and stops if any part comes without one.
-2. Installs a test build on an emulated Android phone (Android 14) and, inside the app:
+2. Installs a test build on two emulated Android phones (Android 14 and Android 16) and, inside the app:
    - runs fsend **exactly as released** and records what happens. It stops with
      `netlinkrib: permission denied`, which is Android refusing the standard way to list network connections.
      This is the reason for the patches;

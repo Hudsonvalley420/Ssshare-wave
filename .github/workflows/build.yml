@@ -43,6 +43,12 @@ jobs:
   test:
     needs: fsend
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Android 14 and Android 16. Newer Android versions tend to allow apps less, so test on more than one.
+        api-level: [34, 36]
+    name: test (Android API ${{ matrix.api-level }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -69,7 +75,7 @@ jobs:
       - name: Send a file from the app to itself
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api-level }}
           arch: x86_64
           target: google_apis
           profile: pixel_6
@@ -79,7 +85,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: selftest-log
+          name: selftest-log-${{ matrix.api-level }}
           path: |
             selftest.log
             shots/
