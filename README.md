@@ -69,6 +69,8 @@ The signing key is the repository secret `SWAVE_SIGNING`. It is never in the rep
 ## Where it stands
 
 - Step 1, done: fsend builds for Android phones.
-- Step 2, in progress: one transfer between a phone and a computer on the same Wi-Fi. The emulated phone shows that
-  the app and fsend work together on Android. It cannot show that two real devices find each other across a real
-  router: that takes a real phone.
+- Step 2, done (28 Dec 2026): transfers between a real Android phone and a Linux computer on the same Wi-Fi, in both
+  directions, with the app's fsend on one side and stock fsend 1.24.1 on the other. Both went over the local network
+  and were verified by fsend. A received file lands in Downloads, in the Ssshare-wave folder.
+- Next: share to the app from other apps, keep a transfer going when the app is left, and replace the example code in
+  the Receive box, which reads like a real one.
