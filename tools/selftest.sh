@@ -66,6 +66,13 @@ on_screen() { # is this text anywhere on the screen
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb exec-out cat /sdcard/ui.xml | grep -q "$1"
 }
+wait_screen() { # text, seconds: wait until the text is on the screen
+  for _ in $(seq 1 "$2"); do
+    on_screen "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
 other() { # tells the test's second phone to do something
   adb shell am broadcast -n $PKG/.SelfTestReceiver -a "$PKG.$1" > /dev/null
 }
@@ -184,22 +191,24 @@ paired() { # sha256 of the file the app will share
   sleep 2
   adb shell input text "$code"
   adb shell input keyevent 66
+  wait_screen 'Pairing offer' 40 && shot 6-asked-to-pair
   tap_text "Pair" 40 || { echo "::error::pairing test: the app never asked whether to pair"; why; return 1; }
   until_said 'OTHER PAIRED' 30 || { echo "::error::pairing test: the other phone never heard that the app agreed"; why; return 1; }
   sleep 3
   on_screen 'Paired with Test phone' || { echo "::error::pairing test: the app does not say it is paired"; why; return 1; }
-  shot 6-paired
+  shot 7-paired
   note "pairing, offered by the other phone: one code typed, Pair tapped, both phones hold the pairing"
 
   # B. The other phone sends. The app shows what is on offer; one tap takes it. No code is typed.
   adb logcat -c
   other OTHER_SEND
+  wait_screen 'is sending' 40 && shot 8-paired-phone-is-sending
   tap_text "Receive it" 40 || { echo "::error::pairing test: the app never showed what the paired phone is sending"; why; return 1; }
   until_said 'OTHER SEND DONE true' 40 || { echo "::error::pairing test: the paired phone's file was not taken"; why; return 1; }
   sleep 5
   want="$(said | grep -o 'OTHER SEND sha256 [0-9a-f]\{64\}' | tail -1 | cut -d' ' -f4)"
   got="$(adb shell sha256sum /sdcard/Download/Ssshare-wave/from-the-paired-phone.bin | cut -d' ' -f1 | tr -d '\r')"
-  shot 7-received-without-a-code
+  shot 9-received-without-a-code
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "::error::pairing test: wrong file from the paired phone (wanted $want, got $got)"; why; return 1; }
   note "paired phone to app: no code typed, one tap, the file is in Downloads and matches"
 
@@ -235,7 +244,7 @@ paired() { # sha256 of the file the app will share
   until_said 'OTHER PAIRED' 40 || { echo "::error::pairing test: the other phone could not agree to the app's offer"; why; return 1; }
   sleep 4
   on_screen 'Paired with Test phone' || { echo "::error::pairing test: the app offered, the other phone agreed, but the app does not say so"; why; return 1; }
-  shot 8-paired-from-the-app
+  shot 10-paired-from-the-app
   note "pairing, offered by the app: length of time picked, the other phone agreed, both hold the pairing"
   return 0
 }
@@ -287,5 +296,5 @@ adb shell cmd uimode night yes
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/.MainActivity > /dev/null
 sleep 12   # a cold start on the emulator is slow, and the picture should show the app, not its opening fade
-shot 9-dark
+shot 11-dark
 echo "SCREEN TESTS PASS"

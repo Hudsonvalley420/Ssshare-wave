@@ -255,6 +255,7 @@ final class Transfer implements Pairs.Watcher {
     private void await() {
         awaiting = true;
         bar = false;
+        amount = "";
         title = "Waiting for the other phone to agree…";
         detail = "It is asking its owner now.";
         stoppable = true;
@@ -482,6 +483,7 @@ final class Transfer implements Pairs.Watcher {
                 if (live) title = "Connection dropped. Trying again (" + e.optInt("attempt") + " of " + e.optInt("of") + ")";
                 break;
             case "progress":
+                if (offering != null) break;   // the offer is a few bytes; its size means nothing to the person
                 bytes = e.optLong("bytes");
                 total = e.optLong("total", -1);
                 bar = true;
@@ -527,6 +529,8 @@ final class Transfer implements Pairs.Watcher {
                 // The other phone agreed before fsend had finished tidying up here.
                 Pair p = offering;
                 offering = null;
+                bar = false;
+                amount = "";
                 finish(Phase.DONE, "Paired with " + p.name, until(p), true);
             } else {
                 await();
