@@ -298,7 +298,7 @@ public class SelfTest extends Activity {
         }
     }
 
-    private static String sha(File f) throws Exception {
+    static String sha(File f) throws Exception {
         MessageDigest d = MessageDigest.getInstance("SHA-256");
         byte[] b = new byte[1 << 16];
         try (InputStream in = new FileInputStream(f)) {
@@ -309,7 +309,7 @@ public class SelfTest extends Activity {
         return s.toString();
     }
 
-    private static void wipe(File f) {
+    static void wipe(File f) {
         if (f == null || !f.exists()) return;
         File[] in = f.listFiles();
         if (in != null) for (File x : in) wipe(x);

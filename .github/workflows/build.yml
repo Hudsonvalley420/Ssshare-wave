@@ -130,10 +130,12 @@ jobs:
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
           echo "APK=$APK" >> "$GITHUB_ENV"; echo "BT=$BT" >> "$GITHUB_ENV"
-          got="$("$BT/aapt2" dump permissions "$APK" | grep -o "name='[^']*'" | sort | tr '\n' ' ')"
-          want="name='android.permission.ACCESS_WIFI_STATE' name='android.permission.CHANGE_WIFI_MULTICAST_STATE' name='android.permission.INTERNET' "
+          got="$("$BT/aapt2" dump permissions "$APK" | grep -o "name='[^']*'" | sed "s/name='android.permission.//; s/'//" | LC_ALL=C sort | tr '\n' ' ')"
+          # network: INTERNET. finding the other device on Wi-Fi: ACCESS_WIFI_STATE, CHANGE_WIFI_MULTICAST_STATE.
+          # going on after the app is left: FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS, WAKE_LOCK.
+          want="ACCESS_WIFI_STATE CHANGE_WIFI_MULTICAST_STATE FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC INTERNET POST_NOTIFICATIONS WAKE_LOCK "
           echo "Permissions: $got"
-          test "$got" = "$want" || { echo "::error::the app asks for permissions other than the three it should"; exit 1; }
+          test "$got" = "$want" || { echo "::error::the app asks for permissions other than the seven it should"; exit 1; }
           unzip -l "$APK" | grep -E 'lib/|assets/|classes'
           test "$(unzip -l "$APK" | grep -c 'lib/.*\.so')" = 1 || { echo "::error::expected exactly one program inside the app"; exit 1; }
           test "$(unzip -p "$APK" lib/arm64-v8a/libfsend.so | sha256sum | cut -d' ' -f1)" = "$(sha256sum out/arm64-v8a/libfsend.so | cut -d' ' -f1)" \

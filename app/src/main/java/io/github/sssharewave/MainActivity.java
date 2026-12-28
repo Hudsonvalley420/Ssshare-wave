@@ -1,18 +1,20 @@
 package io.github.sssharewave;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.database.Cursor;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -30,52 +32,48 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * A bare test screen for fsend on Android: send one file, or receive with a code, and see what fsend reports.
+ * A bare test screen for fsend on Android: send files or text, or receive with a code, and see what fsend reports.
  * The transfer itself is fsend's work (https://github.com/polius/fsend, by Pol Alzina, MIT License).
+ *
+ * The screen only shows what {@link Transfer} holds and passes on what the person asks for. A transfer goes on
+ * when the screen is closed, and the screen picks it up again when it comes back.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements Transfer.Watcher {
 
-    private static final int PICK = 1;
-    private static final String FOLDER = Saver.FOLDER;
+    private static final int PICK = 1, NOTIFY = 2;
 
+    /** Whether the person can see the app right now. The service uses it to decide if a "finished" notice is needed. */
+    static volatile boolean visible;
+
+    private final Transfer transfer = Transfer.get();
+    private SharedPreferences settings;
     private int ink, soft, card, line, accent, onAccent, warn;
 
     private TextView about, status, codeView, hint, amount, log;
-    private Button pick, receive, stop, copyCode;
+    private Button pick, receive, stop, copyIt;
     private EditText codeBox;
     private CheckBox sameNetwork;
     private ProgressBar bar;
     private View now;
     private ScrollView scroll;
-
-    private Fsend.Run run;
-    private boolean sending, working;
-    private File outgoing, incoming;
-    private JSONObject done;
-    private String lastSaid = "";
-    private final ArrayDeque<String> said = new ArrayDeque<>();
+    private Transfer.Phase shown = Transfer.Phase.IDLE;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        settings = getSharedPreferences("settings", MODE_PRIVATE);
         boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         ink = night ? 0xFFE6F2EE : 0xFF10201C;
@@ -115,30 +113,28 @@ public class MainActivity extends Activity {
         hint = text("", 15, soft, false);
         hint.setTextIsSelectable(true);
         n.addView(hint, gap(6));
-        copyCode = button("Copy the code", false);
-        copyCode.setOnClickListener(v -> copy("fsend code", codeView.getText().toString()));
-        n.addView(copyCode, gap(12));
+        copyIt = button("Copy the code", false);
+        copyIt.setOnClickListener(v -> {
+            if (!transfer.code.isEmpty()) copy("fsend code", transfer.code);
+            else if (transfer.note) copy("note", transfer.detail);
+        });
+        n.addView(copyIt, gap(12));
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         n.addView(bar, gap(14));
         amount = text("", 14, soft, false);
         n.addView(amount, gap(4));
         stop = button("Stop", false);
-        stop.setOnClickListener(v -> {
-            if (run != null) {
-                run.stop();
-                status.setText("Stopping…");
-            }
-        });
+        stop.setOnClickListener(v -> transfer.stop());
         n.addView(stop, gap(14));
-        now.setVisibility(View.GONE);
         page.addView(now, gap(18));
 
         // Send
         LinearLayout send = box();
         send.addView(text("Send", 18, ink, true));
-        send.addView(text("Pick a file. The app shows a code to type on the other device.", 15, soft, false), gap(4));
-        pick = button("Choose a file to send", true);
+        send.addView(text("Pick one file or several. The app shows a code to type on the other device. "
+                + "You can also share to Ssshare-wave from any other app.", 15, soft, false), gap(4));
+        pick = button("Choose files to send", true);
         pick.setOnClickListener(v -> choose());
         send.addView(pick, gap(14));
         page.addView(send, gap(18));
@@ -148,7 +144,7 @@ public class MainActivity extends Activity {
         get.addView(text("Receive", 18, ink, true));
         get.addView(text("Type the code the sending device shows.", 15, soft, false), gap(4));
         codeBox = new EditText(this);
-        codeBox.setHint("abc-defg-jkm");
+        codeBox.setHint("The sender's code");
         codeBox.setSingleLine(true);
         codeBox.setTextSize(20);
         codeBox.setTypeface(Typeface.MONOSPACE);
@@ -177,8 +173,9 @@ public class MainActivity extends Activity {
         sameNetwork.setText("Same Wi-Fi only");
         sameNetwork.setTextSize(16);
         sameNetwork.setTextColor(ink);
-        sameNetwork.setChecked(true);
+        sameNetwork.setChecked(settings.getBoolean("local", true));
         sameNetwork.setMinHeight(dp(48));
+        sameNetwork.setOnCheckedChangeListener((v, on) -> settings.edit().putBoolean("local", on).apply());
         page.addView(sameNetwork, gap(14));
         page.addView(text("On: both devices must be on the same network, and nothing goes to an outside server. "
                 + "Off: fsend may use its public server to connect the two across the internet.", 14, soft, false));
@@ -192,7 +189,7 @@ public class MainActivity extends Activity {
         log.setPadding(dp(12), dp(12), dp(12), dp(12));
         page.addView(log, gap(8));
         Button copyLog = button("Copy all of it", false);
-        copyLog.setOnClickListener(v -> copy("fsend output", String.join("\n", said)));
+        copyLog.setOnClickListener(v -> copy("fsend output", String.join("\n", transfer.said)));
         page.addView(copyLog, gap(10));
 
         TextView credits = text("Credits and licenses", 15, accent, false);
@@ -209,242 +206,174 @@ public class MainActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             bars.setSystemBarsAppearance(night ? 0 : light, light);
         }
-        sweep();
+
+        transfer.sweepLeftovers(this);
+        transfer.watch(this);
+        changed();
         askVersion();
+        take(getIntent());
     }
 
-    // ---- sending -------------------------------------------------------------------------------------------------
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        take(intent);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        transfer.unwatch(this);   // the transfer itself goes on
+        super.onDestroy();
+    }
+
+    // ---- what the person asks for --------------------------------------------------------------------------------
 
     private void choose() {
-        if (working) return;
+        if (transfer.working()) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(i, PICK);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK || result != RESULT_OK || data == null || data.getData() == null || working) return;
-        Uri uri = data.getData();
-        begin("Getting the file ready…");
-        busy(true);
-        new Thread(() -> {
-            // fsend reads from a real file, and a picked document is not one, so make a private copy first.
-            File copyTo = null;
-            String problem = null;
-            try {
-                String name = "file";
-                try (Cursor q = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
-                        null, null, null)) {
-                    if (q != null && q.moveToFirst() && q.getString(0) != null) name = q.getString(0);
-                }
-                name = name.replaceAll("[/\\\\\\p{Cntrl}]", "_");
-                if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "file";
-                File dir = new File(getCacheDir(), "outgoing");
-                wipe(dir);
-                dir.mkdirs();
-                copyTo = new File(dir, name);
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     OutputStream out = new FileOutputStream(copyTo)) {
-                    if (in == null) throw new IOException("the file could not be opened");
-                    Saver.pour(in, out);
-                }
-            } catch (Exception e) {
-                problem = String.valueOf(e.getMessage());
-            }
-            File ready = copyTo;
-            String why = problem;
-            runOnUiThread(() -> {
-                if (why != null || ready == null) {
-                    fail("Could not read that file", why);
-                    return;
-                }
-                outgoing = ready;
-                sending = true;
-                status.setText("Starting…");
-                amount.setText(ready.getName() + ", " + size(ready.length()));
-                launch(Fsend.toSend(ready, sameNetwork.isChecked()), null);
-            });
-        }, "copy-in").start();
+        if (request != PICK || result != RESULT_OK || data == null) return;
+        List<Uri> picked = new ArrayList<>();
+        ClipData many = data.getClipData();
+        if (many != null) {
+            for (int i = 0; i < many.getItemCount(); i++) add(picked, many.getItemAt(i).getUri());
+        } else {
+            add(picked, data.getData());
+        }
+        if (!picked.isEmpty() && transfer.sendFiles(this, picked, sameNetwork.isChecked())) askToNotify();
     }
 
-    // ---- receiving -----------------------------------------------------------------------------------------------
+    /** Something shared to Ssshare-wave from another app: files become a send, text becomes a note. */
+    @SuppressWarnings("deprecation")   // the newer way to read these only exists from Android 13
+    private void take(Intent i) {
+        if (i == null) return;
+        boolean one = Intent.ACTION_SEND.equals(i.getAction()), several = Intent.ACTION_SEND_MULTIPLE.equals(i.getAction());
+        if (!one && !several) return;
+        // Android hands the same request over again when it rebuilds the screen from "recent apps". Take it once.
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        if (transfer.working()) {
+            Toast.makeText(this, "A transfer is already running. Share again when it has finished.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<Uri> shared = new ArrayList<>();
+        try {
+            if (several) {
+                ArrayList<Uri> all = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (all != null) for (Uri u : all) add(shared, u);
+            } else {
+                add(shared, (Uri) i.getParcelableExtra(Intent.EXTRA_STREAM));
+            }
+        } catch (RuntimeException ignored) {
+            // a request that does not hold what it says it holds
+        }
+        boolean started;
+        if (!shared.isEmpty()) {
+            started = transfer.sendFiles(this, shared, sameNetwork.isChecked());
+        } else {
+            CharSequence words = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            started = words != null && transfer.sendText(this, words.toString(), sameNetwork.isChecked());
+        }
+        if (started) askToNotify();
+        else Toast.makeText(this, "Nothing in that share that can be sent.", Toast.LENGTH_LONG).show();
+    }
+
+    /** Only documents handed over by Android's own sharing are taken, never a bare file path. */
+    private static void add(List<Uri> to, Uri u) {
+        if (u != null && "content".equals(u.getScheme())) to.add(u);
+    }
 
     private void receiveNow() {
-        if (working) return;
         String code = codeBox.getText().toString().trim();
+        if (transfer.working()) return;
         if (code.isEmpty()) {
             codeBox.requestFocus();
             return;
         }
         InputMethodManager keys = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (keys != null) keys.hideSoftInputFromWindow(codeBox.getWindowToken(), 0);
-        begin("Looking for the sender…");
-        busy(true);
-        incoming = new File(new File(getFilesDir(), "incoming"), String.valueOf(System.currentTimeMillis()));
-        incoming.mkdirs();
-        sending = false;
-        launch(Fsend.toReceive(incoming, sameNetwork.isChecked()), code);
+        if (transfer.receive(this, code, sameNetwork.isChecked())) askToNotify();
     }
 
-    // ---- one run of fsend ----------------------------------------------------------------------------------------
-
-    private void launch(List<String> args, String code) {
-        done = null;
-        lastSaid = "";
-        try {
-            run = Fsend.start(this, args, code, new Fsend.Watcher() {
-                @Override
-                public void event(JSONObject e) {
-                    onEvent(e);
-                }
-
-                @Override
-                public void said(String s) {
-                    note(s);
-                }
-
-                @Override
-                public void ended(int exit) {
-                    onEnded(exit);
-                }
-            });
-            stop.setVisibility(View.VISIBLE);
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        } catch (Exception e) {
-            fail("fsend could not start", String.valueOf(e.getMessage()));
-        }
+    /**
+     * A transfer shows a notification while it runs, so it can be watched and stopped from outside the app.
+     * Android asks the person first. Asked once; the transfer runs either way.
+     */
+    private void askToNotify() {
+        if (Build.VERSION.SDK_INT < 33 || settings.getBoolean("asked", false)) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        settings.edit().putBoolean("asked", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
     }
 
-    private void onEvent(JSONObject e) {
-        switch (e.optString("event")) {
-            case "code": {
-                String code = e.optString("code");
-                status.setText("Waiting for the other device");
-                codeView.setText(code);
-                codeView.setVisibility(View.VISIBLE);
-                copyCode.setVisibility(View.VISIBLE);
-                hint.setText("On the other device, run:\nfsend " + (sameNetwork.isChecked() ? "--local " : "") + code);
-                hint.setVisibility(View.VISIBLE);
-                note("code: " + code);
-                break;
-            }
-            case "peer": {
-                String route = e.optString("route");
-                String how = route.equals("local") ? "on the same network" : route.equals("direct")
-                        ? "directly, across the internet" : route.equals("relay") ? "through the relay server" : "";
-                status.setText("Connected to " + e.optString("name", "the other device"));
-                hint.setText(how.isEmpty() ? "" : "Connected " + how + ".");
-                hint.setVisibility(how.isEmpty() ? View.GONE : View.VISIBLE);
-                codeView.setVisibility(View.GONE);
-                copyCode.setVisibility(View.GONE);
-                note("peer: " + e.optString("name") + (route.isEmpty() ? "" : " (" + route + ")"));
-                break;
-            }
-            case "accepted":
-                status.setText(sending ? "Sending…" : "Receiving…");
-                break;
-            case "retry":
-                status.setText("Connection dropped. Trying again (" + e.optInt("attempt") + " of " + e.optInt("of") + ")");
-                break;
-            case "progress": {
-                long bytes = e.optLong("bytes"), total = e.optLong("total", -1);
-                if (run != null && !run.wasStopped()) status.setText(sending ? "Sending…" : "Receiving…");
-                bar.setVisibility(View.VISIBLE);
-                bar.setIndeterminate(total <= 0);
-                if (total > 0) bar.setProgress((int) Math.min(1000, bytes * 1000 / total));
-                amount.setText(total > 0 ? size(bytes) + " of " + size(total) : size(bytes));
-                break;
-            }
-            case "done":
-                done = e;
-                note("done: " + e);
-                break;
-            default:
-                note(e.toString());
-        }
+    // ---- showing the transfer ------------------------------------------------------------------------------------
+
+    /** Called on every change to the transfer: draw the screen from it. */
+    @Override
+    public void changed() {
+        Transfer t = transfer;
+        boolean working = t.working(), idle = t.phase == Transfer.Phase.IDLE;
+        now.setVisibility(idle ? View.GONE : View.VISIBLE);
+        status.setText(t.title);
+        status.setTextColor(t.phase == Transfer.Phase.FAILED ? warn : ink);
+        codeView.setText(t.code);
+        codeView.setVisibility(t.code.isEmpty() ? View.GONE : View.VISIBLE);
+        hint.setText(t.detail);
+        hint.setVisibility(t.detail.isEmpty() ? View.GONE : View.VISIBLE);
+        hint.setTextColor(t.note ? ink : soft);
+        copyIt.setText(t.note ? "Copy the note" : "Copy the code");
+        copyIt.setVisibility(!t.code.isEmpty() || t.note ? View.VISIBLE : View.GONE);
+        bar.setVisibility(t.bar ? View.VISIBLE : View.GONE);
+        bar.setIndeterminate(working && t.total <= 0);
+        bar.setProgress(t.total > 0 ? (int) Math.min(1000, t.bytes * 1000 / t.total) : 0);
+        amount.setText(t.amount);
+        amount.setVisibility(t.amount.isEmpty() ? View.GONE : View.VISIBLE);
+        stop.setVisibility(working && t.stoppable ? View.VISIBLE : View.GONE);
+        log.setText(t.said.isEmpty() ? "Nothing yet." : String.join("\n", t.said));
+
+        pick.setEnabled(!working);
+        receive.setEnabled(!working);
+        codeBox.setEnabled(!working);
+        sameNetwork.setEnabled(!working);
+        pick.setAlpha(working ? 0.45f : 1f);
+        receive.setAlpha(working ? 0.45f : 1f);
+
+        if (working) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (working && shown != Transfer.Phase.WORKING) scroll.post(() -> scroll.smoothScrollTo(0, 0));
+        shown = t.phase;
     }
-
-    private void onEnded(int exit) {
-        boolean stopped = run != null && run.wasStopped();
-        run = null;
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        stop.setVisibility(View.GONE);
-        codeView.setVisibility(View.GONE);
-        copyCode.setVisibility(View.GONE);
-        bar.setIndeterminate(false);
-        boolean ok = exit == 0 && done != null && done.optBoolean("ok");
-        note("fsend ended, exit " + exit);
-
-        if (!ok) {
-            String code = done == null ? "" : done.optString("error");
-            String title = stopped ? "Stopped" : "Did not finish" + (code.isEmpty() ? "" : " (" + code + ")");
-            fail(title, stopped ? null : lastSaid);
-            return;
-        }
-        String took = done.has("duration_ms") ? " in " + time(done.optLong("duration_ms")) : "";
-        String route = done.optString("route");
-        String way = route.equals("local") ? "Over the local network." : route.equals("direct")
-                ? "Directly, across the internet." : route.equals("relay") ? "Through the relay server." : "";
-        bar.setVisibility(View.VISIBLE);
-        bar.setProgress(1000);
-        if (sending) {
-            status.setText("Sent");
-            amount.setText(size(done.optLong("bytes_total", outgoing == null ? 0 : outgoing.length())) + took);
-            hint.setText(way);
-            hint.setVisibility(way.isEmpty() ? View.GONE : View.VISIBLE);
-            sweep();
-            busy(false);
-            return;
-        }
-        String note = done.optString("text", "");
-        if (!note.isEmpty()) {
-            status.setText("Note received");
-            hint.setText(note);
-            hint.setVisibility(View.VISIBLE);
-            amount.setText(way);
-            sweep();
-            busy(false);
-            return;
-        }
-        status.setText("Saving to Downloads…");
-        File from = incoming;
-        new Thread(() -> {
-            List<String> names = new ArrayList<>();
-            String problem = null;
-            try {
-                Saver.publish(this, from, from, names);
-            } catch (Exception e) {
-                problem = String.valueOf(e.getMessage());
-            }
-            String why = problem;
-            runOnUiThread(() -> {
-                if (why != null) {
-                    // Leave the received files where they are, so nothing that arrived is lost.
-                    fail("Received, but could not save to Downloads", why);
-                    return;
-                }
-                status.setText(names.size() == 1 ? "Received 1 file" : "Received " + names.size() + " files");
-                StringBuilder where = new StringBuilder("Saved in Downloads, folder " + FOLDER + ":");
-                for (int i = 0; i < names.size() && i < 6; i++) where.append("\n").append(names.get(i));
-                if (names.size() > 6) where.append("\nand ").append(names.size() - 6).append(" more");
-                hint.setText(where);
-                hint.setVisibility(View.VISIBLE);
-                amount.setText(size(done.optLong("bytes_total")) + took + (way.isEmpty() ? "" : ". " + way));
-                note("saved: Download/" + FOLDER + " (" + names.size() + ")");
-                sweep();
-                busy(false);
-            });
-        }, "copy-out").start();
-    }
-
-    // ---- small things --------------------------------------------------------------------------------------------
 
     private void askVersion() {
+        String build = "Test build";
+        try {
+            build += " " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // cannot happen for the app's own name
+        }
+        String me = build;
         if (!Fsend.program(this).canExecute()) {
-            about.setText("Test build. fsend is missing from this install.");
+            about.setText(me + ". fsend is missing from this install.");
             about.setTextColor(warn);
             return;
         }
@@ -458,83 +387,21 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void said(String s) {
-                    if (s.startsWith("fsend ")) about.setText("Test build 0.1, running " + s);
+                    if (s.startsWith("fsend ")) about.setText(me + ", running " + s);
                 }
 
                 @Override
                 public void ended(int exit) {
                     if (exit != 0) {
-                        about.setText("Test build 0.1. fsend did not start (exit " + exit + ").");
+                        about.setText(me + ". fsend did not start (exit " + exit + ").");
                         about.setTextColor(warn);
                     }
                 }
             });
         } catch (Exception e) {
-            about.setText("Test build 0.1. fsend did not start: " + e.getMessage());
+            about.setText(me + ". fsend did not start: " + e.getMessage());
             about.setTextColor(warn);
         }
-    }
-
-    private void begin(String what) {
-        now.setVisibility(View.VISIBLE);
-        scroll.post(() -> scroll.smoothScrollTo(0, 0));
-        status.setText(what);
-        status.setTextColor(ink);
-        for (View v : new View[]{codeView, hint, copyCode, bar, stop}) v.setVisibility(View.GONE);
-        amount.setText("");
-        bar.setProgress(0);
-        said.clear();
-        log.setText("Nothing yet.");
-    }
-
-    private void fail(String title, String why) {
-        now.setVisibility(View.VISIBLE);
-        status.setText(title);
-        status.setTextColor(title.equals("Stopped") ? ink : warn);
-        hint.setText(why == null ? "" : why);
-        hint.setVisibility(why == null || why.isEmpty() ? View.GONE : View.VISIBLE);
-        bar.setVisibility(View.GONE);
-        stop.setVisibility(View.GONE);
-        if (!title.startsWith("Received")) sweep();
-        busy(false);
-    }
-
-    private void busy(boolean on) {
-        working = on;
-        pick.setEnabled(!on);
-        receive.setEnabled(!on);
-        codeBox.setEnabled(!on);
-        sameNetwork.setEnabled(!on);
-        pick.setAlpha(on ? 0.45f : 1f);
-        receive.setAlpha(on ? 0.45f : 1f);
-    }
-
-    private void note(String s) {
-        if (s == null || s.isEmpty()) return;
-        lastSaid = s;
-        said.add(s);
-        while (said.size() > 400) said.removeFirst();
-        log.setText(String.join("\n", said));
-    }
-
-    /** Removes the app's working copies: the file picked to send, and what was received and already saved. */
-    private void sweep() {
-        File out = new File(getCacheDir(), "outgoing"), in = new File(getFilesDir(), "incoming");
-        new Thread(() -> {
-            wipe(out);
-            wipe(in);
-        }, "sweep").start();
-        outgoing = null;
-        incoming = null;
-    }
-
-    private static void wipe(File f) {
-        if (f == null || !f.exists()) return;
-        if (f.isDirectory() && !Files.isSymbolicLink(f.toPath())) {
-            File[] in = f.listFiles();
-            if (in != null) for (File x : in) wipe(x);
-        }
-        f.delete();
     }
 
     private void copy(String label, String what) {
@@ -561,25 +428,6 @@ public class MainActivity extends Activity {
         s.addView(t);
         new AlertDialog.Builder(this).setTitle("Credits and licenses").setView(s)
                 .setPositiveButton("Close", null).show();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (run != null) run.stop();
-        super.onDestroy();
-    }
-
-    private static String size(long bytes) {
-        if (bytes < 1000) return bytes + " bytes";
-        if (bytes < 1_000_000) return String.format(Locale.US, "%.0f KB", bytes / 1e3);
-        if (bytes < 1_000_000_000) return String.format(Locale.US, "%.1f MB", bytes / 1e6);
-        return String.format(Locale.US, "%.2f GB", bytes / 1e9);
-    }
-
-    private static String time(long ms) {
-        if (ms < 1000) return "under a second";
-        long s = Math.round(ms / 1000.0);
-        return s < 90 ? s + " seconds" : String.format(Locale.US, "%.1f minutes", s / 60.0);
     }
 
     // ---- views ---------------------------------------------------------------------------------------------------

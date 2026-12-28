@@ -30,8 +30,12 @@ The app reports this itself: its fsend says `build b499aff+android`.
 
 A bare test screen, for Android 12 and later:
 
-- **Send**: pick a file, and the app shows a code to type on the other device.
+- **Send**: pick one file or several, and the app shows a code to type on the other device.
+- **Share to Ssshare-wave** from any other app: files become a send, text (a link, say) becomes a note.
 - **Receive**: type the code the sending device shows. Files land in Downloads, in a folder named Ssshare-wave.
+  A note is shown on the screen.
+- **Leave it running**: a transfer goes on when the app is left or the screen turns off. A notification shows its
+  progress and has a Stop button.
 - **Same Wi-Fi only** (on by default): fsend runs with `--local`, so the two devices find each other on the local
   network and nothing goes to an outside server. Switched off, fsend may use its author's public server to connect
   the two across the internet.
@@ -43,9 +47,12 @@ fsend --local abc-defg-jkm        # receive what the phone sends
 fsend --local report.pdf          # send to the phone, then type the code it prints into the app
 ```
 
-Keep the app open while a transfer runs. Unlike P-Wave, this app has network access: that is its whole job.
-It asks for three permissions and no others: internet, Wi-Fi state, and hearing the "who is on this network" packets
-that device discovery uses.
+Unlike P-Wave, this app has network access: that is its whole job. It asks for seven permissions and no others:
+
+- internet;
+- Wi-Fi state, and hearing the "who is on this network" packets that device discovery uses;
+- running in the foreground, the data-transfer kind of it, showing a notification, and keeping the phone awake.
+  These four are what Android requires of an app that keeps working after it is left.
 
 ## How it is built and checked
 
@@ -60,7 +67,10 @@ Every push runs the workflow in the **Actions** tab:
    - sends a file from the app to itself with the fsend the app carries, over the local-network path, and passes only
      if the file that arrives is byte for byte the file that was sent;
    - saves the received file to Downloads the way the app does, and checks it there;
-   - drives the real screen: types a code into the box, presses Enter, and checks that the file turns up in Downloads.
+   - drives the real screen: types a code into the box, presses Enter, and checks that the file turns up in Downloads;
+   - shares text to the app from outside and checks that the other side gets exactly that text;
+   - shares a file to the app, goes to the home screen, turns the screen off and forces the phone into its deepest
+     sleep, and only then lets the other side connect. The file still has to arrive byte for byte.
 3. Only then builds the app for phones, checks its permissions and that the fsend inside is the one just tested,
    signs it with the permanent key and checks the signature.
 
@@ -72,5 +82,6 @@ The signing key is the repository secret `SWAVE_SIGNING`. It is never in the rep
 - Step 2, done (28 Dec 2026): transfers between a real Android phone and a Linux computer on the same Wi-Fi, in both
   directions, with the app's fsend on one side and stock fsend 1.24.1 on the other. Both went over the local network
   and were verified by fsend. A received file lands in Downloads, in the Ssshare-wave folder.
-- Next: share to the app from other apps, keep a transfer going when the app is left, and replace the example code in
-  the Receive box, which reads like a real one.
+- Step 3, built, waiting for a real phone: share to the app from other apps, several files at once, text notes, and
+  transfers that keep going when the app is left. Passes on the emulated phones; an emulator cannot show how a real
+  phone's battery saver treats the app.

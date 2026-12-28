@@ -3,5 +3,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity android:name=".SelfTest" android:exported="true" />
+        <receiver android:name=".SelfTestReceiver" android:exported="true" />
     </application>
 </manifest>

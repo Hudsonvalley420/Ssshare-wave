@@ -51,9 +51,23 @@ final class Fsend {
     }
 
     static List<String> toSend(File what, boolean sameNetworkOnly) {
+        List<File> one = new ArrayList<>();
+        one.add(what);
+        return toSend(one, sameNetworkOnly);
+    }
+
+    /** One file or several: fsend sends them together under one code. */
+    static List<String> toSend(List<File> what, boolean sameNetworkOnly) {
         List<String> a = common(sameNetworkOnly);
         a.add("--send");
-        a.add(what.getPath());
+        for (File f : what) a.add(f.getPath());
+        return a;
+    }
+
+    /** A short piece of text, which the other side shows instead of saving as a file. */
+    static List<String> toSendText(String text, boolean sameNetworkOnly) {
+        List<String> a = common(sameNetworkOnly);
+        a.add("--text=" + text);
         return a;
     }
 
