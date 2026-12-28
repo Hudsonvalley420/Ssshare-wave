@@ -51,16 +51,24 @@ that device discovery uses.
 
 Every push runs the workflow in the **Actions** tab:
 
-1. Fetches fsend at the fixed commit, applies the patches and builds it with Android's own toolkit.
-2. Installs a test build on an emulated Android phone and sends a file from the app to itself over the local-network
-   path. It passes only if the file that arrives is byte for byte the file that was sent.
-3. Only then builds the app for phones, signs it with the permanent key, and checks the signature, the permissions and
-   that the fsend inside is the one that was just tested.
+1. Fetches fsend at the fixed commit, applies the patches and builds it with Android's own toolkit. It also collects
+   the license of every part inside the program, and stops if any part comes without one.
+2. Installs a test build on an emulated Android phone (Android 14) and, inside the app:
+   - runs fsend **exactly as released** and records what happens. It stops with
+     `netlinkrib: permission denied`, which is Android refusing the standard way to list network connections.
+     This is the reason for the patches;
+   - sends a file from the app to itself with the fsend the app carries, over the local-network path, and passes only
+     if the file that arrives is byte for byte the file that was sent;
+   - saves the received file to Downloads the way the app does, and checks it there;
+   - drives the real screen: types a code into the box, presses Enter, and checks that the file turns up in Downloads.
+3. Only then builds the app for phones, checks its permissions and that the fsend inside is the one just tested,
+   signs it with the permanent key and checks the signature.
 
 The signing key is the repository secret `SWAVE_SIGNING`. It is never in the repository.
 
 ## Where it stands
 
 - Step 1, done: fsend builds for Android phones.
-- Step 2, in progress: one transfer between a phone and a computer on the same Wi-Fi. The emulated phone can prove the
-  app and fsend work together; it cannot prove that two real devices find each other across a real router.
+- Step 2, in progress: one transfer between a phone and a computer on the same Wi-Fi. The emulated phone shows that
+  the app and fsend work together on Android. It cannot show that two real devices find each other across a real
+  router: that takes a real phone.

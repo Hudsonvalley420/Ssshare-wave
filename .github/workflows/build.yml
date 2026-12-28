@@ -101,8 +101,8 @@ jobs:
           SWAVE_SIGNING: ${{ secrets.SWAVE_SIGNING }}
         run: |
           if [ -z "$SWAVE_SIGNING" ]; then
-            echo "::error::Add the SWAVE_SIGNING secret (Settings, Secrets and variables, Actions). Without the permanent key every update would need an uninstall first."
-            exit 1
+            echo "::warning::SWAVE_SIGNING is not set. The app is built and checked unsigned, then this job stops."
+            exit 0
           fi
           echo "::add-mask::${SWAVE_SIGNING%%:*}"
           echo "${SWAVE_SIGNING#*:}" | base64 -d > "$RUNNER_TEMP/swave.jks"
@@ -119,13 +119,11 @@ jobs:
           cp out/credits.txt app/src/main/assets/
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
-      - name: Check signature, permissions and contents
+      - name: Check permissions and contents
         run: |
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          APK=app/build/outputs/apk/release/app-release.apk
-          test -f "$APK" || { echo "::error::no signed app came out of the build"; exit 1; }
-          "$BT/apksigner" verify --print-certs "$APK" | head -3
-          "$BT/apksigner" verify --print-certs "$APK" | grep -q 'CN=Ssshare-wave' || { echo "::error::not signed with the Ssshare-wave key"; exit 1; }
+          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          echo "APK=$APK" >> "$GITHUB_ENV"; echo "BT=$BT" >> "$GITHUB_ENV"
           got="$("$BT/aapt2" dump permissions "$APK" | grep -o "name='[^']*'" | sort | tr '\n' ' ')"
           want="name='android.permission.ACCESS_WIFI_STATE' name='android.permission.CHANGE_WIFI_MULTICAST_STATE' name='android.permission.INTERNET' "
           echo "Permissions: $got"
@@ -134,9 +132,21 @@ jobs:
           test "$(unzip -l "$APK" | grep -c 'lib/.*\.so')" = 1 || { echo "::error::expected exactly one program inside the app"; exit 1; }
           test "$(unzip -p "$APK" lib/arm64-v8a/libfsend.so | sha256sum | cut -d' ' -f1)" = "$(sha256sum out/arm64-v8a/libfsend.so | cut -d' ' -f1)" \
             || { echo "::error::the fsend inside the app is not the one that was built and tested from"; exit 1; }
+          test "$(unzip -p "$APK" assets/credits.txt | sha256sum | cut -d' ' -f1)" = "$(sha256sum out/credits.txt | cut -d' ' -f1)" \
+            || { echo "::error::the credits inside the app are not the ones that were built"; exit 1; }
           if "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q SelfTest; then
             echo "::error::the test screen must not be in the app people install"; exit 1
           fi
+          if unzip -l "$APK" | grep -q 'x86_64'; then echo "::error::test-only parts found in the app"; exit 1; fi
+          echo "Contents and permissions are as they should be."
+      - name: Check the signature
+        run: |
+          if [ -z "${SWAVE_KEYSTORE:-}" ]; then
+            echo "::error::Add the SWAVE_SIGNING secret (Settings, Secrets and variables, Actions), then run this again. Everything else passed. Without the permanent key every update would need an uninstall first."
+            exit 1
+          fi
+          "$BT/apksigner" verify --print-certs "$APK" | head -3
+          "$BT/apksigner" verify --print-certs "$APK" | grep -q 'CN=Ssshare-wave' || { echo "::error::not signed with the Ssshare-wave key"; exit 1; }
           cp "$APK" Ssshare-wave.apk
           sha256sum Ssshare-wave.apk
       - uses: actions/upload-artifact@v4
