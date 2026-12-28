@@ -5,8 +5,8 @@ on:
 permissions:
   contents: read
 env:
-  # polius/fsend at a fixed commit (27 December 2026), so every build is of the same, known code
-  FSEND_REF: 3c03f885eadcec2477444ff134666832acf017f4
+  # polius/fsend release v1.24.1, by its exact commit, so every build is of the same, known code
+  FSEND_REF: b499aff317711e3bc256af82d6e00058452dfa9d
 jobs:
   fsend:
     runs-on: ubuntu-latest
