@@ -1,0 +1,21 @@
+diff --git a/server.go b/server.go
+index aacc94c..d9718f3 100644
+--- a/server.go
++++ b/server.go
+@@ -13,6 +13,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/pion/logging"
++	"github.com/wlynxg/anet"
+ 	"golang.org/x/net/dns/dnsmessage"
+ 	"golang.org/x/net/ipv4"
+ 	"golang.org/x/net/ipv6"
+@@ -511,7 +512,7 @@ func NewServer(
+ 			continue
+ 		}
+ 
+-		addrs, err := ifc.Addrs()
++		addrs, err := anet.InterfaceAddrsByInterface(&ifc)
+ 		if err != nil {
+ 			continue
+ 		}
