@@ -33,7 +33,7 @@ public class SelfTest extends Activity {
 
     private static final String TAG = "SWAVE_TEST";
     private static final int SIZE = 3 * 1024 * 1024 + 123;
-    private static boolean started;   // Android may build this screen twice; the test must run once
+    private static boolean started, serving;   // Android may build this screen twice; each test must run once
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private File work;
@@ -41,6 +41,10 @@ public class SelfTest extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if ("serve".equals(getIntent().getStringExtra("mode"))) {
+            serve();
+            return;
+        }
         if (started) return;
         started = true;
         work = new File(getCacheDir(), "selftest");
@@ -50,6 +54,45 @@ public class SelfTest extends Activity {
             version();
         } catch (Exception e) {
             result("setup: " + e);
+        }
+    }
+
+    /**
+     * For the screen test: plays "the other device". Sends one file and logs its code, so the workflow can type
+     * that code into the app's real screen, press Enter, and see the file arrive in Downloads.
+     */
+    private void serve() {
+        if (serving) return;
+        serving = true;
+        try {
+            File f = new File(new File(getCacheDir(), "selftest-serve"), "from-the-other-device.bin");
+            wipe(f.getParentFile());
+            f.getParentFile().mkdirs();
+            byte[] body = new byte[700_001];
+            new SecureRandom().nextBytes(body);
+            try (OutputStream o = new FileOutputStream(f)) {
+                o.write(body);
+            }
+            Log.i(TAG, "SERVE sha256 " + sha(f));
+            Fsend.start(this, Fsend.toSend(f, true), null, new Fsend.Watcher() {
+                @Override
+                public void event(JSONObject e) {
+                    if (e.optString("event").equals("code")) Log.i(TAG, "SERVE CODE " + e.optString("code"));
+                    if (e.optString("event").equals("done")) Log.i(TAG, "SERVE DONE " + e.optBoolean("ok"));
+                }
+
+                @Override
+                public void said(String s) {
+                    Log.i(TAG, "serve| " + s);
+                }
+
+                @Override
+                public void ended(int exit) {
+                    Log.i(TAG, "SERVE ENDED " + exit);
+                }
+            });
+        } catch (Exception e) {
+            Log.i(TAG, "SERVE FAILED " + e);
         }
     }
 

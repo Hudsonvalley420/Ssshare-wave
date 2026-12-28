@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -63,6 +64,7 @@ public class MainActivity extends Activity {
     private CheckBox sameNetwork;
     private ProgressBar bar;
     private View now;
+    private ScrollView scroll;
 
     private Fsend.Run run;
     private boolean sending, working;
@@ -91,7 +93,7 @@ public class MainActivity extends Activity {
             bars.setSystemBarsAppearance(night ? 0 : light, light);
         }
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout page = column();
         page.setPadding(dp(20), dp(20), dp(20), dp(28));
@@ -107,54 +109,6 @@ public class MainActivity extends Activity {
         page.addView(text("Ssshare-wave", 28, ink, true));
         about = text("Test build", 14, soft, false);
         page.addView(about, gap(4));
-
-        // Send
-        LinearLayout send = box();
-        send.addView(text("Send", 18, ink, true));
-        send.addView(text("Pick a file. The app shows a code to type on the other device.", 15, soft, false), gap(4));
-        pick = button("Choose a file to send", true);
-        pick.setOnClickListener(v -> choose());
-        send.addView(pick, gap(14));
-        page.addView(send, gap(22));
-
-        // Receive
-        LinearLayout get = box();
-        get.addView(text("Receive", 18, ink, true));
-        get.addView(text("Type the code the sending device shows.", 15, soft, false), gap(4));
-        codeBox = new EditText(this);
-        codeBox.setHint("abc-defg-jkm");
-        codeBox.setSingleLine(true);
-        codeBox.setTextSize(20);
-        codeBox.setTypeface(Typeface.MONOSPACE);
-        codeBox.setTextColor(ink);
-        codeBox.setHintTextColor(soft & 0x99FFFFFF);
-        codeBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        codeBox.setImeOptions(EditorInfo.IME_ACTION_GO);
-        codeBox.setBackground(shape(0, line, 12));
-        codeBox.setPadding(dp(14), dp(14), dp(14), dp(14));
-        codeBox.setOnEditorActionListener((v, action, e) -> {
-            if (action == EditorInfo.IME_ACTION_GO) {
-                receiveNow();
-                return true;
-            }
-            return false;
-        });
-        get.addView(codeBox, gap(14));
-        receive = button("Receive", true);
-        receive.setOnClickListener(v -> receiveNow());
-        get.addView(receive, gap(12));
-        page.addView(get, gap(14));
-
-        sameNetwork = new CheckBox(this);
-        sameNetwork.setText("Same Wi-Fi only");
-        sameNetwork.setTextSize(16);
-        sameNetwork.setTextColor(ink);
-        sameNetwork.setChecked(true);
-        sameNetwork.setMinHeight(dp(48));
-        page.addView(sameNetwork, gap(14));
-        page.addView(text("On: both devices must be on the same network, and nothing goes to an outside server. "
-                + "Off: fsend may use its public server to connect the two across the internet.", 14, soft, false));
 
         // What is happening now
         LinearLayout n = box();
@@ -185,7 +139,56 @@ public class MainActivity extends Activity {
         });
         n.addView(stop, gap(14));
         now.setVisibility(View.GONE);
-        page.addView(now, gap(22));
+        page.addView(now, gap(18));
+
+        // Send
+        LinearLayout send = box();
+        send.addView(text("Send", 18, ink, true));
+        send.addView(text("Pick a file. The app shows a code to type on the other device.", 15, soft, false), gap(4));
+        pick = button("Choose a file to send", true);
+        pick.setOnClickListener(v -> choose());
+        send.addView(pick, gap(14));
+        page.addView(send, gap(18));
+
+        // Receive
+        LinearLayout get = box();
+        get.addView(text("Receive", 18, ink, true));
+        get.addView(text("Type the code the sending device shows.", 15, soft, false), gap(4));
+        codeBox = new EditText(this);
+        codeBox.setHint("abc-defg-jkm");
+        codeBox.setSingleLine(true);
+        codeBox.setTextSize(20);
+        codeBox.setTypeface(Typeface.MONOSPACE);
+        codeBox.setTextColor(ink);
+        codeBox.setHintTextColor(soft & 0x99FFFFFF);
+        codeBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        codeBox.setImeOptions(EditorInfo.IME_ACTION_GO);
+        codeBox.setBackground(shape(0, line, 12));
+        codeBox.setPadding(dp(14), dp(14), dp(14), dp(14));
+        codeBox.setOnEditorActionListener((v, action, e) -> {
+            boolean enter = e != null && e.getKeyCode() == KeyEvent.KEYCODE_ENTER && e.getAction() == KeyEvent.ACTION_DOWN;
+            if (action == EditorInfo.IME_ACTION_GO || enter) {
+                receiveNow();
+                return true;
+            }
+            return e != null && e.getKeyCode() == KeyEvent.KEYCODE_ENTER;
+        });
+        get.addView(codeBox, gap(14));
+        receive = button("Receive", true);
+        receive.setOnClickListener(v -> receiveNow());
+        get.addView(receive, gap(12));
+        page.addView(get, gap(14));
+
+        sameNetwork = new CheckBox(this);
+        sameNetwork.setText("Same Wi-Fi only");
+        sameNetwork.setTextSize(16);
+        sameNetwork.setTextColor(ink);
+        sameNetwork.setChecked(true);
+        sameNetwork.setMinHeight(dp(48));
+        page.addView(sameNetwork, gap(14));
+        page.addView(text("On: both devices must be on the same network, and nothing goes to an outside server. "
+                + "Off: fsend may use its public server to connect the two across the internet.", 14, soft, false));
 
         // What fsend said
         page.addView(text("What fsend said", 16, ink, true), gap(26));
@@ -473,6 +476,7 @@ public class MainActivity extends Activity {
 
     private void begin(String what) {
         now.setVisibility(View.VISIBLE);
+        scroll.post(() -> scroll.smoothScrollTo(0, 0));
         status.setText(what);
         status.setTextColor(ink);
         for (View v : new View[]{codeView, hint, copyCode, bar, stop}) v.setVisibility(View.GONE);
