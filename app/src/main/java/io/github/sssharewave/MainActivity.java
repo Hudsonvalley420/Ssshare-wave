@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -109,9 +110,11 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         codeView = text("", 34, accent, true);
         codeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         codeView.setTextIsSelectable(true);
+        codeView.setDefaultFocusHighlightEnabled(false);
         n.addView(codeView, gap(10));
         hint = text("", 15, soft, false);
         hint.setTextIsSelectable(true);
+        hint.setDefaultFocusHighlightEnabled(false);
         n.addView(hint, gap(6));
         copyIt = button("Copy the code", false);
         copyIt.setOnClickListener(v -> {
@@ -121,6 +124,10 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         n.addView(copyIt, gap(12));
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
+        // Each maker gives these its own color (blue on a Samsung, green on a Pixel); use the app's on all of them.
+        bar.setProgressTintList(ColorStateList.valueOf(accent));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(line));
         n.addView(bar, gap(14));
         amount = text("", 14, soft, false);
         n.addView(amount, gap(4));
@@ -175,6 +182,7 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         sameNetwork.setTextColor(ink);
         sameNetwork.setChecked(settings.getBoolean("local", true));
         sameNetwork.setMinHeight(dp(48));
+        sameNetwork.setButtonTintList(ColorStateList.valueOf(accent));
         sameNetwork.setOnCheckedChangeListener((v, on) -> settings.edit().putBoolean("local", on).apply());
         page.addView(sameNetwork, gap(14));
         page.addView(text("On: both devices must be on the same network, and nothing goes to an outside server. "
@@ -185,6 +193,7 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         log = text("Nothing yet.", 13, soft, false);
         log.setTypeface(Typeface.MONOSPACE);
         log.setTextIsSelectable(true);
+        log.setDefaultFocusHighlightEnabled(false);
         log.setBackground(shape(card, line, 12));
         log.setPadding(dp(12), dp(12), dp(12), dp(12));
         page.addView(log, gap(8));
@@ -361,6 +370,9 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         if (working) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (working && shown != Transfer.Phase.WORKING) scroll.post(() -> scroll.smoothScrollTo(0, 0));
+        // A code works once. After a receive that went well, clear it; after one that did not, keep it to fix or retry.
+        boolean arrived = t.phase == Transfer.Phase.DONE && !t.sending && !t.title.equals("Stopped");
+        if (shown == Transfer.Phase.WORKING && arrived) codeBox.setText("");
         shown = t.phase;
     }
 
