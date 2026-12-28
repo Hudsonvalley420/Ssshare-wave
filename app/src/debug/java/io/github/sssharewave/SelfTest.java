@@ -41,7 +41,8 @@ public class SelfTest extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if ("serve".equals(getIntent().getStringExtra("mode"))) {
+        // Asked for by its own action: a second start with the very same request would only bring the first screen back.
+        if ("io.github.sssharewave.SERVE".equals(getIntent().getAction())) {
             serve();
             return;
         }

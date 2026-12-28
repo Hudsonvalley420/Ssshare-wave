@@ -13,7 +13,7 @@ shot() { # name: a picture of the screen, also printed into the log as text so i
 # into the app, presses Enter, and the file has to turn up in Downloads.
 screen() {
   mkdir -p shots
-  adb shell am start -n $PKG/.SelfTest --es mode serve > /dev/null
+  adb shell am start -n $PKG/.SelfTest -a $PKG.SERVE > /dev/null
   code=""
   for _ in $(seq 1 30); do
     code="$(said | grep -o 'SERVE CODE [a-z-]*' | tail -1 | cut -d' ' -f3)"
