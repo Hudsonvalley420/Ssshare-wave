@@ -34,6 +34,42 @@ catch() { # the app's helper plays "the other device" and receives whatever the 
   return 1
 }
 
+tap_box() { # taps the box the sender's code is typed into
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb exec-out cat /sdcard/ui.xml > ui.xml
+  xy="$(python3 -c '
+import re, sys
+m = re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", open(sys.argv[1]).read())
+a = list(map(int, m.groups())) if m else []; print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2) if a else None' ui.xml)"
+  [ -n "$xy" ] || return 1
+  adb shell input tap $xy
+}
+tap_text() { # the exact words on a button or list entry; waits up to $2 seconds for it to show up, then taps it
+  for _ in $(seq 1 "${2:-20}"); do
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+    adb exec-out cat /sdcard/ui.xml > ui.xml
+    xy="$(python3 -c '
+import re, sys
+for m in re.finditer(r"<node [^>]*>", open(sys.argv[1]).read()):
+    n = m.group(0)
+    t = re.search(r" text=\"([^\"]*)\"", n)
+    b = re.search(r" bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
+    if t and b and t.group(1) == sys.argv[2]:
+        a = list(map(int, b.groups())); print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2); break
+' ui.xml "$1")"
+    if [ -n "$xy" ]; then adb shell input tap $xy; return 0; fi
+    sleep 1
+  done
+  return 1
+}
+on_screen() { # is this text anywhere on the screen
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb exec-out cat /sdcard/ui.xml | grep -q "$1"
+}
+other() { # tells the test's second phone to do something
+  adb shell am broadcast -n $PKG/.SelfTestReceiver -a "$PKG.$1" > /dev/null
+}
+
 # 1. Receive by typing. Another fsend plays the sending device; the workflow types its code into the app's box,
 #    presses Enter, and the file has to turn up in Downloads.
 typed() {
@@ -48,14 +84,7 @@ typed() {
   adb shell am start -n $PKG/.MainActivity > /dev/null
   sleep 5
   shot 1-start
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null
-  adb exec-out cat /sdcard/ui.xml > ui.xml
-  xy="$(python3 -c '
-import re, sys
-m = re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", open(sys.argv[1]).read())
-a = list(map(int, m.groups())) if m else []; print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2) if a else None' ui.xml)"
-  [ -n "$xy" ] || { echo "::error::typing test: the code box was not found on the screen"; why; return 1; }
-  adb shell input tap $xy
+  tap_box || { echo "::error::typing test: the code box was not found on the screen"; why; return 1; }
   sleep 2
   adb shell input text "$code"
   sleep 1
@@ -136,6 +165,81 @@ left_alone() { # sha256 of the file being shared
   return 1
 }
 
+# 4. Pairing, with a second phone played inside the test build. It keeps its own pairings and reaches the app only
+#    the way a real phone would: fsend for files, sealed messages on the network for the rest.
+paired() { # sha256 of the file the app will share
+  # A. The other phone offers to pair. Its code is typed into the app, and "Pair" is tapped there.
+  adb logcat -c
+  adb shell am start -n $PKG/.MainActivity > /dev/null
+  sleep 4
+  other OTHER_OFFER
+  code=""
+  for _ in $(seq 1 30); do
+    code="$(said | grep -o 'OTHER OFFER CODE [a-z-]*' | tail -1 | cut -d' ' -f4)"
+    [ -n "$code" ] && break
+    sleep 1
+  done
+  [ -n "$code" ] || { echo "::error::pairing test: the other phone gave no code for its offer"; why; return 1; }
+  tap_box || { echo "::error::pairing test: the code box was not found"; why; return 1; }
+  sleep 2
+  adb shell input text "$code"
+  adb shell input keyevent 66
+  tap_text "Pair" 40 || { echo "::error::pairing test: the app never asked whether to pair"; why; return 1; }
+  until_said 'OTHER PAIRED' 30 || { echo "::error::pairing test: the other phone never heard that the app agreed"; why; return 1; }
+  sleep 3
+  on_screen 'Paired with Test phone' || { echo "::error::pairing test: the app does not say it is paired"; why; return 1; }
+  shot 6-paired
+  note "pairing, offered by the other phone: one code typed, Pair tapped, both phones hold the pairing"
+
+  # B. The other phone sends. The app shows what is on offer; one tap takes it. No code is typed.
+  adb logcat -c
+  other OTHER_SEND
+  tap_text "Receive it" 40 || { echo "::error::pairing test: the app never showed what the paired phone is sending"; why; return 1; }
+  until_said 'OTHER SEND DONE true' 40 || { echo "::error::pairing test: the paired phone's file was not taken"; why; return 1; }
+  sleep 5
+  want="$(said | grep -o 'OTHER SEND sha256 [0-9a-f]\{64\}' | tail -1 | cut -d' ' -f4)"
+  got="$(adb shell sha256sum /sdcard/Download/Ssshare-wave/from-the-paired-phone.bin | cut -d' ' -f1 | tr -d '\r')"
+  shot 7-received-without-a-code
+  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "::error::pairing test: wrong file from the paired phone (wanted $want, got $got)"; why; return 1; }
+  note "paired phone to app: no code typed, one tap, the file is in Downloads and matches"
+
+  # C. The app sends. The other phone hears the sealed offer and takes it. No code is typed anywhere.
+  adb logcat -c
+  id="$(adb shell content query --uri content://media/external/downloads --projection _id:_display_name \
+        | grep 'payload.bin' | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)"
+  adb shell am start -n $PKG/.MainActivity -a android.intent.action.SEND -t application/octet-stream \
+    --eu android.intent.extra.STREAM "content://media/external/downloads/$id" > /dev/null
+  until_said 'OTHER GOT DONE true' 60 || { echo "::error::pairing test: the other phone did not get what the app sent"; why; return 1; }
+  got="$(said | grep -o 'OTHER GOT payload.bin [0-9a-f]\{64\}' | tail -1 | cut -d' ' -f4)"
+  [ -n "$1" ] && [ "$1" = "$got" ] || { echo "::error::pairing test: wrong file at the other phone (wanted $1, got $got)"; why; return 1; }
+  note "app to paired phone: no code typed anywhere, the file matches"
+
+  # D. Unpair in the app. The other phone has to drop the pairing too.
+  adb logcat -c
+  sleep 3
+  adb shell input swipe 540 1900 540 500 400
+  sleep 2
+  tap_text "Unpair" 10 || { echo "::error::pairing test: no Unpair button for the paired phone"; why; return 1; }
+  until_said 'OTHER PAIRS 0' 20 || { echo "::error::pairing test: the other phone kept a pairing the app ended"; why; return 1; }
+  note "unpairing in the app ends the pairing on the other phone too"
+
+  # E. The other way round: the app offers, picking a length of time, and the other phone agrees.
+  adb logcat -c
+  tap_text "Pair with another phone" 10 || { echo "::error::pairing test: no button to start pairing"; why; return 1; }
+  tap_text "24 hours" 10 || { echo "::error::pairing test: no choice of how long to pair"; why; return 1; }
+  for _ in $(seq 1 15); do   # asks again until the app is showing its code
+    other OTHER_TAKE_OFFER
+    sleep 2
+    said | grep 'OTHER' | tail -1 | grep -q 'OTHER NO CODE' || break
+  done
+  until_said 'OTHER PAIRED' 40 || { echo "::error::pairing test: the other phone could not agree to the app's offer"; why; return 1; }
+  sleep 4
+  on_screen 'Paired with Test phone' || { echo "::error::pairing test: the app offered, the other phone agreed, but the app does not say so"; why; return 1; }
+  shot 8-paired-from-the-app
+  note "pairing, offered by the app: length of time picked, the other phone agreed, both hold the pairing"
+  return 0
+}
+
 adb install -r app/build/outputs/apk/debug/app-debug.apk || exit 1
 # A person is asked once whether the app may show notifications. Nobody is here to answer, so answer yes up front.
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
@@ -178,9 +282,10 @@ mkdir -p shots
 typed || exit 1
 shared_text || exit 1
 left_alone "$sent" || exit 1
+paired "$sent" || exit 1
 adb shell cmd uimode night yes
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/.MainActivity > /dev/null
 sleep 12   # a cold start on the emulator is slow, and the picture should show the app, not its opening fade
-shot 6-dark
+shot 9-dark
 echo "SCREEN TESTS PASS"

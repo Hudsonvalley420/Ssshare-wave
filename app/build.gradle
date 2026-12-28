@@ -18,8 +18,8 @@ android {
         minSdk 31          // Android 12+
         // 36, not higher: from 37 on, Android asks for a new permission before an app may talk to the local network.
         targetSdk 36
-        versionCode 3
-        versionName '0.3'
+        versionCode 4
+        versionName '0.4'
     }
 
     signingConfigs {

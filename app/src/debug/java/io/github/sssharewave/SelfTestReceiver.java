@@ -23,6 +23,19 @@ public class SelfTestReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         Context c = context.getApplicationContext();
+        String action = intent.getAction() == null ? "" : intent.getAction();
+        if (action.endsWith(".OTHER_OFFER")) {
+            OtherPhone.offer(c);
+            return;
+        }
+        if (action.endsWith(".OTHER_SEND")) {
+            OtherPhone.send(c);
+            return;
+        }
+        if (action.endsWith(".OTHER_TAKE_OFFER")) {
+            OtherPhone.takeOffer(c);
+            return;
+        }
         Transfer t = Transfer.get();
         Log.i(TAG, "CATCH STATE phase=" + t.phase + " visible=" + MainActivity.visible + " title=" + t.title);
         String code = t.code;

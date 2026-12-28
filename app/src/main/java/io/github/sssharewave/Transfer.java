@@ -16,8 +16,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.text.DateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -30,7 +32,7 @@ import java.util.concurrent.Executors;
  * finds the same state here. {@link TransferService} keeps Android from stopping the app while phase is WORKING.
  * Everything here is read and changed on the main thread only.
  */
-final class Transfer {
+final class Transfer implements Pairs.Watcher {
 
     enum Phase {IDLE, WORKING, DONE, FAILED}
 
@@ -62,6 +64,22 @@ final class Transfer {
     boolean stoppable;
     /** What fsend printed for people, newest last. */
     final ArrayDeque<String> said = new ArrayDeque<>();
+    /** A yes-or-no question under the headline, such as whether to agree to a pairing. Null when there is none. */
+    Ask ask;
+    /** A paired phone is sending something right now and offers it to this one. All empty when none is. */
+    String offerFrom = "", offerWhat = "", offerCode = "";
+
+    static final class Ask {
+        final String yes, no;
+        final Runnable onYes, onNo;
+
+        Ask(String yes, String no, Runnable onYes, Runnable onNo) {
+            this.yes = yes;
+            this.no = no;
+            this.onYes = onYes;
+            this.onNo = onNo;
+        }
+    }
 
     // ---- inner workings ------------------------------------------------------------------------------------------
 
@@ -77,7 +95,35 @@ final class Transfer {
     private JSONObject done;
     private String lastSaid = "";
 
+    // pairing
+    private Pairs pairs;
+    /** The offer this phone is sending out, from the moment Pair is pressed until the other phone has agreed. */
+    private Pair offering;
+    /** True once the offer has reached the other phone and this one waits for it to agree. */
+    private boolean awaiting;
+    /** The offer the person on this phone just agreed to, until the offering phone has answered. */
+    private Pair agreed;
+    /** The code being passed to paired phones while this phone waits for a receiver. Null when none is. */
+    private String announcing;
+    /** An offered send the person here said "not now" to. It is not shown again. */
+    private String refused = "";
+    private long offerSeen;
+    private final Runnable timeUp = () -> {
+        if (!awaiting) return;
+        endAwait();
+        fail("Not paired", "The other phone did not agree in time. Both phones need to be on the same Wi-Fi.");
+    };
+
     private Transfer() {
+    }
+
+    /** Connects the transfer to the paired phones. Safe to call any number of times. */
+    void attach(Context c) {
+        app = c.getApplicationContext();
+        if (pairs == null) {
+            pairs = Pairs.get(app);
+            pairs.watch(this);
+        }
     }
 
     void watch(Watcher w) {
@@ -167,6 +213,166 @@ final class Transfer {
         return true;
     }
 
+    // ---- pairing --------------------------------------------------------------------------------------------------
+
+    /**
+     * Offers to pair with another phone. The offer is a small file holding a fresh long key; it goes through fsend
+     * like any file, with a code typed once on the other phone. The other phone's owner is then asked to agree.
+     */
+    boolean pair(Context c, int hours, boolean sameNetworkOnly) {
+        if (working() || !Pair.allowed(hours)) return false;
+        begin(c, true, sameNetworkOnly, "Starting…");
+        Pair mine = pairs.offer(hours);
+        offering = mine;
+        amount = "Pairing for " + Pair.span(hours);
+        files.execute(() -> {
+            File f = null;
+            try {
+                File dir = new File(app.getCacheDir(), "outgoing");
+                wipe(dir);
+                dir.mkdirs();
+                f = new File(dir, Pair.FILE);
+                Files.write(f.toPath(), mine.offer(Fsend.deviceName()).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                f = null;
+            }
+            File ready = f;
+            main.post(() -> {
+                if (offering != mine) return;   // stopped meanwhile
+                if (ready == null) {
+                    pairs.withdraw(mine);
+                    offering = null;
+                    fail("Could not start pairing", "The phone's storage could not be written.");
+                    return;
+                }
+                launch(Fsend.toSend(ready, local), null);
+            });
+        });
+        return true;
+    }
+
+    /** The offer has reached the other phone. Wait, for a while, for its owner to agree. */
+    private void await() {
+        awaiting = true;
+        bar = false;
+        title = "Waiting for the other phone to agree…";
+        detail = "It is asking its owner now.";
+        stoppable = true;
+        pairs.listen(this, true);
+        main.postDelayed(timeUp, 90_000);
+        sweep();
+        changed();
+    }
+
+    private void endAwait() {
+        awaiting = false;
+        main.removeCallbacks(timeUp);
+        pairs.listen(this, false);
+        if (offering != null) pairs.withdraw(offering);
+        offering = null;
+    }
+
+    /** If all that arrived is one pairing offer, this is it. Anything else is an ordinary transfer. */
+    private static Pair offerIn(File dir) {
+        File[] all = dir == null ? null : dir.listFiles();
+        if (all == null || all.length != 1) return null;
+        File f = all[0];
+        if (!f.isFile() || Files.isSymbolicLink(f.toPath()) || !f.getName().equals(Pair.FILE) || f.length() > 2000) return null;
+        try {
+            return Pair.accept(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8), System.currentTimeMillis());
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String until(Pair p) {
+        return "Until " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(p.expires))
+                + ". Either phone can now send to the other without a code, while both are on the same Wi-Fi.";
+    }
+
+    @Override
+    public void paired(Pair p) {
+        if (awaiting && p == offering) {
+            offering = null;   // it is a pairing now, not an offer to take back
+            endAwait();
+            finish(Phase.DONE, "Paired with " + p.name, until(p), false);
+        } else if (p == agreed) {
+            agreed = null;
+            finish(Phase.DONE, "Paired with " + p.name, until(p), false);
+        } else {
+            changed();
+        }
+    }
+
+    @Override
+    public void unanswered(Pair p) {
+        if (p != agreed) return;
+        agreed = null;
+        finish(Phase.FAILED, "Not paired", "The other phone could not be reached. Both phones need to be on the same Wi-Fi.", false);
+    }
+
+    @Override
+    public void pairsChanged() {
+        changed();
+    }
+
+    /** A paired phone is sending and offers it here. It says so about once a second for as long as it waits. */
+    @Override
+    public void incoming(Pair from, String theirCode, String what) {
+        if (working() || theirCode.equals(refused)) return;
+        offerSeen = System.currentTimeMillis();
+        boolean fresh = !theirCode.equals(offerCode);
+        offerFrom = from.name;
+        offerWhat = what;
+        offerCode = theirCode;
+        if (!fresh) return;
+        changed();
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!theirCode.equals(offerCode)) return;
+                // It went quiet: the sender stopped, or someone else took it.
+                if (System.currentTimeMillis() - offerSeen > 4000) {
+                    offerFrom = offerWhat = offerCode = "";
+                    changed();
+                    return;
+                }
+                main.postDelayed(this, 1000);
+            }
+        }, 1000);
+    }
+
+    /** The person here wants what the paired phone is offering. */
+    boolean takeOffered(Context c, boolean sameNetworkOnly) {
+        String theirs = offerCode;
+        if (theirs.isEmpty() || working()) return false;
+        return receive(c, theirs, sameNetworkOnly);
+    }
+
+    void refuseOffered() {
+        refused = offerCode;
+        offerFrom = offerWhat = offerCode = "";
+        changed();
+    }
+
+    private String pairedNames() {
+        StringBuilder b = new StringBuilder();
+        for (Pair p : pairs.paired()) b.append(b.length() == 0 ? "" : ", ").append(p.name);
+        return b.toString();
+    }
+
+    private void announce(String theCode) {
+        announcing = theCode;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!theCode.equals(announcing)) return;
+                pairs.announce(theCode, amount);
+                main.postDelayed(this, 800);
+            }
+        });
+    }
+
     // ---- receiving -----------------------------------------------------------------------------------------------
 
     boolean receive(Context c, String theCode, boolean sameNetworkOnly) {
@@ -179,7 +385,13 @@ final class Transfer {
     }
 
     void stop() {
+        if (awaiting) {
+            endAwait();
+            finish(Phase.DONE, "Stopped", "", true);
+            return;
+        }
         if (run == null || !working()) return;
+        announcing = null;
         run.stop();
         title = "Stopping…";
         stoppable = false;
@@ -189,8 +401,13 @@ final class Transfer {
     // ---- one run of fsend ----------------------------------------------------------------------------------------
 
     private void begin(Context c, boolean send, boolean sameNetworkOnly, String headline) {
-        app = c.getApplicationContext();
+        attach(c);
         phase = Phase.WORKING;
+        ask = null;
+        offering = agreed = null;
+        awaiting = false;
+        announcing = null;
+        offerFrom = offerWhat = offerCode = "";
         sending = send;
         local = sameNetworkOnly;
         title = headline;
@@ -235,14 +452,25 @@ final class Transfer {
         switch (e.optString("event")) {
             case "code":
                 code = e.optString("code");
+                say("code: " + code);
+                if (offering != null) {
+                    title = "Type this code on the other phone";
+                    detail = "It pairs the two phones for " + Pair.span(offering.hours) + ". The other phone asks its owner to agree.";
+                    break;
+                }
                 title = "Waiting for the other device";
                 detail = "On the other device, type this code into Ssshare-wave, or run:\nfsend " + (local ? "--local " : "") + code;
-                say("code: " + code);
+                String friends = pairedNames();
+                if (!friends.isEmpty()) {
+                    detail += "\n\nPaired phones need no code. On " + friends + ", open Ssshare-wave and tap Receive it.";
+                    announce(code);   // pass the code to them, sealed
+                }
                 break;
             case "peer": {
                 String route = e.optString("route");
                 title = "Connected to " + e.optString("name", "the other device");
                 code = "";
+                announcing = null;
                 detail = way(route);
                 say("peer: " + e.optString("name") + (route.isEmpty() ? "" : " (" + route + ")"));
                 break;
@@ -275,9 +503,14 @@ final class Transfer {
         run = null;
         stoppable = false;
         code = "";
+        announcing = null;
         boolean ok = exit == 0 && done != null && done.optBoolean("ok");
         say("fsend ended, exit " + exit);
 
+        if (!ok && offering != null) {
+            pairs.withdraw(offering);
+            offering = null;
+        }
         if (!ok) {
             if (stopped) {
                 finish(Phase.DONE, "Stopped", "", true);
@@ -289,6 +522,17 @@ final class Transfer {
         }
         String took = done.has("duration_ms") ? " in " + time(done.optLong("duration_ms")) : "";
         String way = way(done.optString("route"));
+        if (sending && offering != null) {
+            if (offering.confirmed) {
+                // The other phone agreed before fsend had finished tidying up here.
+                Pair p = offering;
+                offering = null;
+                finish(Phase.DONE, "Paired with " + p.name, until(p), true);
+            } else {
+                await();
+            }
+            return;
+        }
         bar = true;
         bytes = total = 1;
         if (sending) {
@@ -301,6 +545,27 @@ final class Transfer {
             note = true;
             amount = way;
             finish(Phase.DONE, "Note received", text, true);
+            return;
+        }
+        Pair offer = offerIn(incoming);
+        if (offer != null) {
+            bar = false;
+            amount = "";
+            ask = new Ask("Pair", "No thanks", () -> {
+                ask = null;
+                agreed = offer;
+                title = "Pairing…";
+                detail = "Telling " + offer.name + ".";
+                pairs.agree(offer);
+                changed();
+            }, () -> {
+                ask = null;
+                title = "Not paired";
+                detail = "The offer was turned down. Nothing was kept.";
+                changed();
+            });
+            finish(Phase.DONE, "Pairing offer", offer.name + " offers to stay paired for " + Pair.span(offer.hours)
+                    + ". Until then, either phone could send to the other without a code, while both are on the same Wi-Fi.", true);
             return;
         }
         title = "Saving to Downloads…";

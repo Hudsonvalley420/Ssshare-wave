@@ -41,7 +41,9 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -62,8 +64,12 @@ public class MainActivity extends Activity implements Transfer.Watcher {
     private SharedPreferences settings;
     private int ink, soft, card, line, accent, onAccent, warn;
 
-    private TextView about, status, codeView, hint, amount, log;
-    private Button pick, receive, stop, copyIt;
+    private Pairs pairs;
+    private TextView about, status, codeView, hint, amount, log, offerText;
+    private Button pick, receive, stop, copyIt, yes, no, pairUp;
+    private View offerCard;
+    private LinearLayout pairList;
+    private String pairsShown = null;
     private EditText codeBox;
     private CheckBox sameNetwork;
     private ProgressBar bar;
@@ -75,6 +81,8 @@ public class MainActivity extends Activity implements Transfer.Watcher {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         settings = getSharedPreferences("settings", MODE_PRIVATE);
+        transfer.attach(this);
+        pairs = Pairs.get(this);
         boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         ink = night ? 0xFFE6F2EE : 0xFF10201C;
@@ -87,6 +95,7 @@ public class MainActivity extends Activity implements Transfer.Watcher {
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setDefaultFocusHighlightEnabled(false);   // no grey veil over the page when a keyboard is in use
         LinearLayout page = column();
         page.setPadding(dp(20), dp(20), dp(20), dp(28));
         scroll.addView(page, new ViewGroup.LayoutParams(-1, -2));
@@ -101,6 +110,22 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         page.addView(text("Ssshare-wave", 28, ink, true));
         about = text("Test build", 14, soft, false);
         page.addView(about, gap(4));
+
+        // A paired phone is sending something right now
+        LinearLayout o = box();
+        o.setBackground(shape(card, accent, 18));
+        offerCard = o;
+        offerText = text("", 17, ink, false);
+        o.addView(offerText);
+        Button take = button("Receive it", true);
+        take.setOnClickListener(v -> {
+            if (transfer.takeOffered(this, sameNetwork.isChecked())) askToNotify();
+        });
+        o.addView(take, gap(14));
+        Button later = button("Not now", false);
+        later.setOnClickListener(v -> transfer.refuseOffered());
+        o.addView(later, gap(10));
+        page.addView(offerCard, gap(18));
 
         // What is happening now
         LinearLayout n = box();
@@ -122,6 +147,16 @@ public class MainActivity extends Activity implements Transfer.Watcher {
             else if (transfer.note) copy("note", transfer.detail);
         });
         n.addView(copyIt, gap(12));
+        yes = button("Yes", true);
+        yes.setOnClickListener(v -> {
+            if (transfer.ask != null) transfer.ask.onYes.run();
+        });
+        n.addView(yes, gap(14));
+        no = button("No", false);
+        no.setOnClickListener(v -> {
+            if (transfer.ask != null) transfer.ask.onNo.run();
+        });
+        n.addView(no, gap(10));
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         // Each maker gives these its own color (blue on a Samsung, green on a Pixel); use the app's on all of them.
@@ -175,6 +210,18 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         receive.setOnClickListener(v -> receiveNow());
         get.addView(receive, gap(12));
         page.addView(get, gap(14));
+
+        // Paired phones
+        LinearLayout two = box();
+        two.addView(text("Paired phones", 18, ink, true));
+        two.addView(text("Pair two phones once, with one code. Until the time you pick is up, either can send to the "
+                + "other without a code, while both are on the same Wi-Fi.", 15, soft, false), gap(4));
+        pairList = column();
+        two.addView(pairList);
+        pairUp = button("Pair with another phone", false);
+        pairUp.setOnClickListener(v -> choosePairing());
+        two.addView(pairUp, gap(14));
+        page.addView(two, gap(14));
 
         sameNetwork = new CheckBox(this);
         sameNetwork.setText("Same Wi-Fi only");
@@ -233,11 +280,14 @@ public class MainActivity extends Activity implements Transfer.Watcher {
     protected void onStart() {
         super.onStart();
         visible = true;
+        pairs.listen(this, true);   // hear paired phones while the app is on screen
+        changed();
     }
 
     @Override
     protected void onStop() {
         visible = false;
+        pairs.listen(this, false);
         super.onStop();
     }
 
@@ -312,6 +362,43 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         if (u != null && "content".equals(u.getScheme())) to.add(u);
     }
 
+    private void choosePairing() {
+        if (transfer.working()) return;
+        int[] hours = {24, 48, 168};
+        new AlertDialog.Builder(this)
+                .setTitle("Stay paired for")
+                .setItems(new String[]{"24 hours", "48 hours", "A week"}, (d, which) -> {
+                    if (transfer.pair(this, hours[which], sameNetwork.isChecked())) askToNotify();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** One row for each paired phone: its name, when the pairing ends, and a way to end it now. */
+    private void drawPairs() {
+        List<Pair> all = pairs.paired();
+        StringBuilder sig = new StringBuilder();
+        for (Pair p : all) sig.append(p.name).append('|').append(p.expires).append('\n');
+        if (sig.toString().equals(pairsShown)) return;
+        pairsShown = sig.toString();
+        pairList.removeAllViews();
+        DateFormat when = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
+        for (Pair p : all) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout words = column();
+            words.addView(text(p.name, 16, ink, true));
+            words.addView(text("until " + when.format(new Date(p.expires)), 14, soft, false));
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+            Button end = button("Unpair", false);
+            end.setPadding(dp(18), 0, dp(18), 0);
+            end.setOnClickListener(v -> pairs.unpair(p));
+            row.addView(end, new LinearLayout.LayoutParams(-2, -2));
+            pairList.addView(row, gap(14));
+        }
+    }
+
     private void receiveNow() {
         String code = codeBox.getText().toString().trim();
         if (transfer.working()) return;
@@ -358,6 +445,19 @@ public class MainActivity extends Activity implements Transfer.Watcher {
         amount.setText(t.amount);
         amount.setVisibility(t.amount.isEmpty() ? View.GONE : View.VISIBLE);
         stop.setVisibility(working && t.stoppable ? View.VISIBLE : View.GONE);
+        yes.setVisibility(t.ask != null ? View.VISIBLE : View.GONE);
+        no.setVisibility(t.ask != null ? View.VISIBLE : View.GONE);
+        if (t.ask != null) {
+            yes.setText(t.ask.yes);
+            no.setText(t.ask.no);
+        }
+        boolean offered = !t.offerCode.isEmpty() && !working;
+        if (offered && offerCard.getVisibility() != View.VISIBLE) scroll.post(() -> scroll.smoothScrollTo(0, 0));
+        offerCard.setVisibility(offered ? View.VISIBLE : View.GONE);
+        if (offered) offerText.setText(t.offerFrom + " is sending:\n" + (t.offerWhat.isEmpty() ? "something" : t.offerWhat));
+        pairUp.setEnabled(!working);
+        pairUp.setAlpha(working ? 0.45f : 1f);
+        drawPairs();
         log.setText(t.said.isEmpty() ? "Nothing yet." : String.join("\n", t.said));
 
         pick.setEnabled(!working);
