@@ -6,7 +6,15 @@ PKG=io.github.sssharewave
 said() { adb logcat -d -s SWAVE_TEST:I | sed 's/^.*SWAVE_TEST: //'; }
 shot() { # name: a picture of the screen, also printed into the log as text so it can be read back from there
   adb exec-out screencap -p > "shots/$1.png"
-  echo "-----BEGIN SHOT $1-----"; base64 -w 160 "shots/$1.png"; echo "-----END SHOT $1-----"
+  local f="shots/$1.png"
+  if command -v convert > /dev/null; then convert "$f" -resize 50% -quality 80 "shots/$1.jpg" && f="shots/$1.jpg"; fi
+  echo "SHOT $1 BEGIN ${f##*.}"
+  base64 -w 160 "$f" | sed "s/^/SHOT $1| /"
+  echo "SHOT $1 END"
+}
+why() { # after a failure: what is on the screen, and did the app crash
+  adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -3
+  adb logcat -d -s AndroidRuntime:E | tail -40
 }
 
 # The real screen, used the way a person would: another fsend plays the sending device, the workflow types its code
@@ -20,7 +28,7 @@ screen() {
     [ -n "$code" ] && break
     sleep 1
   done
-  [ -n "$code" ] || { echo "::error::screen test: the sending side gave no code"; said | tail -20; return 1; }
+  [ -n "$code" ] || { echo "::error::screen test: the sending side gave no code"; said | tail -20; why; return 1; }
   adb shell am start -n $PKG/.MainActivity > /dev/null
   sleep 5
   shot 1-start
@@ -29,8 +37,8 @@ screen() {
   xy="$(python3 -c '
 import re, sys
 m = re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", open(sys.argv[1]).read())
-a = list(map(int, m.groups())); print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)' ui.xml)"
-  [ -n "$xy" ] || { echo "::error::screen test: the code box was not found on the screen"; return 1; }
+a = list(map(int, m.groups())) if m else []; print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2) if a else None' ui.xml)"
+  [ -n "$xy" ] || { echo "::error::screen test: the code box was not found on the screen"; why; return 1; }
   adb shell input tap $xy
   sleep 2
   adb shell input text "$code"
@@ -57,6 +65,7 @@ a = list(map(int, m.groups())); print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)' u
     return 0
   fi
   echo "::error::screen test: typing the code did not bring the file to Downloads (wanted $want, got $got)"
+  why
   return 1
 }
 

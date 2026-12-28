@@ -86,13 +86,6 @@ public class MainActivity extends Activity {
         onAccent = night ? 0xFF06231E : 0xFFFFFFFF;
         warn = night ? 0xFFFFB4A8 : 0xFF9A2A1B;
 
-        WindowInsetsController bars = getWindow().getInsetsController();
-        if (bars != null) {
-            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            bars.setSystemBarsAppearance(night ? 0 : light, light);
-        }
-
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout page = column();
@@ -208,6 +201,14 @@ public class MainActivity extends Activity {
         page.addView(credits, gap(14));
 
         setContentView(scroll);
+        // Dark icons in the system bars on a light page, light icons on a dark one. Only after the page is set:
+        // before that the window has no bars controller to ask.
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars != null) {
+            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            bars.setSystemBarsAppearance(night ? 0 : light, light);
+        }
         sweep();
         askVersion();
     }
