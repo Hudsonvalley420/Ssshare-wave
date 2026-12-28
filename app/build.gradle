@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Permanent signing key. The workflow decodes the SWAVE_SIGNING secret into a keystore file and points these
+// variables at it. Without it a release build comes out unsigned, and the workflow refuses to hand it over:
+// a throwaway key would mean an uninstall before every update.
+def ksFile = System.getenv('SWAVE_KEYSTORE')
+def ksPass = System.getenv('SWAVE_KEY_PASSWORD')
+def haveKey = ksFile != null && ksPass != null && file(ksFile).exists()
+
+android {
+    namespace 'io.github.sssharewave'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.github.sssharewave'
+        minSdk 31          // Android 12+
+        // 36, not higher: from 37 on, Android asks for a new permission before an app may talk to the local network.
+        targetSdk 36
+        versionCode 3
+        versionName '0.3'
+    }
+
+    signingConfigs {
+        stable {
+            if (haveKey) {
+                storeFile file(ksFile)
+                storePassword ksPass
+                keyAlias 'swave'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig haveKey ? signingConfigs.stable : null
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // fsend is a program, not a library. Android only lets an app run a program that was installed with it,
+    // and only from the folder it unpacks libraries into. So fsend is packed as "libfsend.so" and unpacked on install.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols.add('**/libfsend.so')
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+// No third-party Android libraries. The one outside piece is fsend itself, built by the workflow.
+dependencies {
+}

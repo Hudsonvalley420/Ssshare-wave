@@ -1,0 +1,163 @@
+name: Build Ssshare-wave
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # polius/fsend release v1.24.1, by its exact commit, so every build is of the same, known code
+  FSEND_REF: b499aff317711e3bc256af82d6e00058452dfa9d
+  FSEND_VERSION: 1.24.1
+jobs:
+  # 1. fsend itself, built for phones and for the emulated phone, plus the list of licenses
+  fsend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is the signing key in place?
+        env:
+          SWAVE_SIGNING: ${{ secrets.SWAVE_SIGNING }}
+        run: |
+          if [ -n "$SWAVE_SIGNING" ]; then echo "SWAVE_SIGNING is set."
+          else echo "::warning::SWAVE_SIGNING is not set. The test will still run, but no app will be handed over."; fi
+      - name: Get fsend at the fixed commit
+        run: |
+          git init -q upstream && cd upstream
+          git remote add origin https://github.com/polius/fsend
+          git fetch -q --depth 1 origin "$FSEND_REF" && git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$FSEND_REF"
+          git log -1 --format='fsend %h %ad' --date=short
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: upstream/go.mod
+          cache-dependency-path: upstream/go.sum
+      - name: Apply the Android fix and build
+        run: tools/build-fsend.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fsend-android
+          path: out/
+          if-no-files-found: error
+
+  # 2. A real transfer, inside the app, on an emulated phone
+  test:
+    needs: fsend
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Android 14 and Android 16. Newer Android versions tend to allow apps less, so test on more than one.
+        api-level: [34, 36]
+    name: test (Android API ${{ matrix.api-level }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: fsend-android
+          path: out
+      - name: Build the test version of the app
+        run: |
+          mkdir -p app/src/debug/jniLibs/x86_64 app/src/main/assets
+          cp out/x86_64/libfsend.so out/x86_64/libfsendplain.so app/src/debug/jniLibs/x86_64/
+          cp out/credits.txt app/src/main/assets/
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+      - name: Let the emulator use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Send a file from the app to itself
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tools/selftest.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-log-${{ matrix.api-level }}
+          path: |
+            selftest.log
+            shots/
+          if-no-files-found: ignore
+
+  # 3. The app for the phone, signed with the permanent key. Only built once the test has passed.
+  app:
+    needs: [fsend, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Unpack signing key
+        env:
+          SWAVE_SIGNING: ${{ secrets.SWAVE_SIGNING }}
+        run: |
+          if [ -z "$SWAVE_SIGNING" ]; then
+            echo "::warning::SWAVE_SIGNING is not set. The app is built and checked unsigned, then this job stops."
+            exit 0
+          fi
+          echo "::add-mask::${SWAVE_SIGNING%%:*}"
+          echo "${SWAVE_SIGNING#*:}" | base64 -d > "$RUNNER_TEMP/swave.jks"
+          echo "SWAVE_KEYSTORE=$RUNNER_TEMP/swave.jks" >> "$GITHUB_ENV"
+          echo "SWAVE_KEY_PASSWORD=${SWAVE_SIGNING%%:*}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fsend-android
+          path: out
+      - name: Build the app
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
+          cp out/arm64-v8a/libfsend.so app/src/main/jniLibs/arm64-v8a/
+          cp out/credits.txt app/src/main/assets/
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+      - name: Check permissions and contents
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          echo "APK=$APK" >> "$GITHUB_ENV"; echo "BT=$BT" >> "$GITHUB_ENV"
+          got="$("$BT/aapt2" dump permissions "$APK" | grep -o "name='[^']*'" | sed "s/name='android.permission.//; s/'//" | LC_ALL=C sort | tr '\n' ' ')"
+          # network: INTERNET. finding the other device on Wi-Fi: ACCESS_WIFI_STATE, CHANGE_WIFI_MULTICAST_STATE.
+          # going on after the app is left: FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS, WAKE_LOCK.
+          want="ACCESS_WIFI_STATE CHANGE_WIFI_MULTICAST_STATE FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC INTERNET POST_NOTIFICATIONS WAKE_LOCK "
+          echo "Permissions: $got"
+          test "$got" = "$want" || { echo "::error::the app asks for permissions other than the seven it should"; exit 1; }
+          unzip -l "$APK" | grep -E 'lib/|assets/|classes'
+          test "$(unzip -l "$APK" | grep -c 'lib/.*\.so')" = 1 || { echo "::error::expected exactly one program inside the app"; exit 1; }
+          test "$(unzip -p "$APK" lib/arm64-v8a/libfsend.so | sha256sum | cut -d' ' -f1)" = "$(sha256sum out/arm64-v8a/libfsend.so | cut -d' ' -f1)" \
+            || { echo "::error::the fsend inside the app is not the one that was built and tested from"; exit 1; }
+          test "$(unzip -p "$APK" assets/credits.txt | sha256sum | cut -d' ' -f1)" = "$(sha256sum out/credits.txt | cut -d' ' -f1)" \
+            || { echo "::error::the credits inside the app are not the ones that were built"; exit 1; }
+          if "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q SelfTest; then
+            echo "::error::the test screen must not be in the app people install"; exit 1
+          fi
+          if unzip -l "$APK" | grep -q 'x86_64'; then echo "::error::test-only parts found in the app"; exit 1; fi
+          echo "Contents and permissions are as they should be."
+      - name: Check the signature
+        run: |
+          if [ -z "${SWAVE_KEYSTORE:-}" ]; then
+            echo "::error::Add the SWAVE_SIGNING secret (Settings, Secrets and variables, Actions), then run this again. Everything else passed. Without the permanent key every update would need an uninstall first."
+            exit 1
+          fi
+          "$BT/apksigner" verify --print-certs "$APK" | head -3
+          "$BT/apksigner" verify --print-certs "$APK" | grep -q 'CN=Ssshare-wave' || { echo "::error::not signed with the Ssshare-wave key"; exit 1; }
+          cp "$APK" Ssshare-wave.apk
+          sha256sum Ssshare-wave.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ssshare-wave-apk
+          path: Ssshare-wave.apk

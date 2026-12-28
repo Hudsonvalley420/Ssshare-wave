@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowBackground">@color/page</item>
+        <!-- Before Android 15 the bars at the top and bottom have a color of their own, and each maker picks one
+             (bright blue on a Samsung). Make them the page's color. From Android 15 the page runs behind them. -->
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:navigationBarColor">@color/page</item>
+        <item name="android:windowSplashScreenBackground">@color/band</item>
+    </style>
+</resources>

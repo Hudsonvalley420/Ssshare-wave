@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+*.jks
+*signing*.txt
+# Built by the workflow from fsend's source, never committed
+upstream/
+out/
+app/src/*/jniLibs/
+app/src/main/assets/credits.txt
