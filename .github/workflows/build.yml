@@ -57,7 +57,7 @@ jobs:
       - name: Build the test version of the app
         run: |
           mkdir -p app/src/debug/jniLibs/x86_64 app/src/main/assets
-          cp out/x86_64/libfsend.so app/src/debug/jniLibs/x86_64/
+          cp out/x86_64/libfsend.so out/x86_64/libfsendplain.so app/src/debug/jniLibs/x86_64/
           cp out/credits.txt app/src/main/assets/
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug

@@ -12,7 +12,22 @@ NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
 test -d "$NDK" || { echo "Android NDK not found"; exit 1; }
 bin="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
-# 1. The Android fix. Android does not let an app list the phone's network connections the standard way, so
+# Same settings as fsend's own releases, plus:
+#    -checklinkname=0     anet reaches into Go's network code in a way the Go linker refuses unless told otherwise
+#    max-page-size=16384  newer Android phones only start programs laid out for 16 KB memory pages
+v=github.com/polius/fsend/internal/version
+build() { # goarch, compiler, output file, label for --version, extra go flags
+  local flags="-s -w -checklinkname=0 -X $v.Version=$FSEND_VERSION -X $v.Commit=$4 -X $v.Date=$(git log -1 --format=%cs)"
+  flags="$flags -extldflags '-Wl,-z,max-page-size=16384'"
+  mkdir -p "$(dirname "$3")"
+  CC="$bin/$2" GOOS=android GOARCH="$1" CGO_ENABLED=1 go build $5 -trimpath -ldflags="$flags" -o "$3" ./cmd/fsend
+}
+
+# 1. fsend exactly as released, for the emulated phone only. The test runs it first, to record whether Android
+#    really stops it. It never goes into the app people install.
+build amd64 x86_64-linux-android31-clang "$here/out/x86_64/libfsendplain.so" "${FSEND_REF:0:7}" ""
+
+# 2. The Android fix. Android does not let an app list the phone's network connections the standard way, so
 #    fsend's same-network lookup finds nothing to work with. Both patches swap that one call for anet, a library
 #    fsend already contains, which asks Android in the way it allows. On every other system anet does exactly
 #    what the old call did.
@@ -20,21 +35,11 @@ git apply "$here/patches/fsend-android-interfaces.patch"
 go mod vendor
 patch -p1 --fuzz=0 --no-backup-if-mismatch -d vendor/github.com/pion/mdns/v2 < "$here/patches/pion-mdns-android-interfaces.patch"
 
-# 2. Build. Same settings as fsend's own releases, plus:
-#    -checklinkname=0     anet reaches into Go's network code in a way the Go linker refuses unless told otherwise
-#    max-page-size=16384  newer Android phones only start programs laid out for 16 KB memory pages
-v=github.com/polius/fsend/internal/version
-flags="-s -w -checklinkname=0 -X $v.Version=$FSEND_VERSION -X $v.Commit=${FSEND_REF:0:7}+android -X $v.Date=$(git log -1 --format=%cs)"
-flags="$flags -extldflags '-Wl,-z,max-page-size=16384'"
-build() { # goarch, compiler, android folder name
-  mkdir -p "$here/out/$3"
-  CC="$bin/$2" GOOS=android GOARCH="$1" CGO_ENABLED=1 \
-    go build -mod=vendor -trimpath -ldflags="$flags" -o "$here/out/$3/libfsend.so" ./cmd/fsend
-}
-build arm64 aarch64-linux-android31-clang arm64-v8a
-build amd64 x86_64-linux-android31-clang x86_64
+# 3. The fsend the app carries: for phones, and for the emulated phone.
+build arm64 aarch64-linux-android31-clang "$here/out/arm64-v8a/libfsend.so" "${FSEND_REF:0:7}+android" -mod=vendor
+build amd64 x86_64-linux-android31-clang "$here/out/x86_64/libfsend.so" "${FSEND_REF:0:7}+android" -mod=vendor
 
-# 3. Credits: fsend first, then every module that ends up inside the phone's program, each with its license text.
+# 4. Credits: fsend first, then every module that ends up inside the phone's program, each with its license text.
 credits="$here/out/credits.txt"
 mods="$(CC="$bin/aarch64-linux-android31-clang" GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
   go list -mod=vendor -deps -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/fsend | sort -u)"
@@ -73,25 +78,28 @@ while read -r path version; do
     echo "$path $version"
     echo "================================================================================"
   } >> "$credits"
+  # Read the license from the module as it was downloaded: the copy under vendor/ leaves out some license file names.
+  dir="$(go mod download -json "$path@$version" | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",\{0,1\}$/\1/p')"
   found=0
-  for f in "vendor/$path"/LICEN[SC]E* "vendor/$path"/COPYING* "vendor/$path"/NOTICE* "vendor/$path"/PATENTS*; do
+  while read -r f; do
     [ -f "$f" ] || continue
     found=1
     { echo "--- $(basename "$f")"; cat "$f"; echo; } >> "$credits"
-  done
+  done < <(find "$dir" -maxdepth 1 -type f \( -iname 'licen[sc]e*' -o -iname 'unlicen[sc]e*' -o -iname 'copying*' \
+             -o -iname 'notice*' -o -iname 'patents*' \) | sort)
   if [ "$found" = 0 ]; then
-    echo "(no license file was found in this module)" >> "$credits"
-    echo "::warning::no license file found for $path"
+    echo "::error::no license file found for $path"
     missing=$((missing + 1))
   fi
 done <<< "$mods"
 echo "Credits: $(echo "$mods" | wc -l) modules, $missing without a license file, $(wc -c < "$credits") bytes."
+[ "$missing" = 0 ] || { echo "::error::every part inside the app must come with its license"; exit 1; }
 [ "$(echo "$mods" | wc -l)" -ge 10 ] || { echo "::error::the list of parts inside fsend came out too short"; exit 1; }
 
-# 4. Report.
+# 5. Report.
 file "$here"/out/*/libfsend.so
 for a in $("$bin/llvm-readelf" -lW "$here/out/arm64-v8a/libfsend.so" | awk '$1=="LOAD"{print $NF}'); do
   echo "arm64 LOAD segment aligned to $a"
   [ $((a)) -ge 16384 ] || { echo "::error::the phone program is not laid out for 16 KB pages"; exit 1; }
 done
-(cd "$here/out" && sha256sum */libfsend.so credits.txt)
+(cd "$here/out" && sha256sum */*.so credits.txt)

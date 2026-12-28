@@ -4,8 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -14,7 +12,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.Gravity;
@@ -37,7 +34,6 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,7 +53,7 @@ import java.util.Locale;
 public class MainActivity extends Activity {
 
     private static final int PICK = 1;
-    private static final String FOLDER = "Ssshare-wave";   // inside Downloads
+    private static final String FOLDER = Saver.FOLDER;
 
     private int ink, soft, card, line, accent, onAccent, warn;
 
@@ -249,7 +245,7 @@ public class MainActivity extends Activity {
                 try (InputStream in = getContentResolver().openInputStream(uri);
                      OutputStream out = new FileOutputStream(copyTo)) {
                     if (in == null) throw new IOException("the file could not be opened");
-                    pour(in, out);
+                    Saver.pour(in, out);
                 }
             } catch (Exception e) {
                 problem = String.valueOf(e.getMessage());
@@ -415,7 +411,7 @@ public class MainActivity extends Activity {
             List<String> names = new ArrayList<>();
             String problem = null;
             try {
-                publish(from, from, names);
+                Saver.publish(this, from, from, names);
             } catch (Exception e) {
                 problem = String.valueOf(e.getMessage());
             }
@@ -438,39 +434,6 @@ public class MainActivity extends Activity {
                 busy(false);
             });
         }, "copy-out").start();
-    }
-
-    /** Copies what arrived into the phone's Downloads, keeping folders, and never following a link out of the folder. */
-    private void publish(File root, File dir, List<String> names) throws IOException {
-        File[] all = dir.listFiles();
-        if (all == null) return;
-        ContentResolver cr = getContentResolver();
-        for (File f : all) {
-            if (Files.isSymbolicLink(f.toPath())) continue;
-            if (f.isDirectory()) {
-                publish(root, f, names);
-                continue;
-            }
-            if (!f.isFile() || f.getName().startsWith(".fsend-")) continue;   // fsend's own working files
-            String rel = root.toPath().relativize(dir.toPath()).toString();
-            ContentValues v = new ContentValues();
-            v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
-            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/" + FOLDER + (rel.isEmpty() ? "" : "/" + rel));
-            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            Uri to = cr.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
-            if (to == null) throw new IOException("Downloads refused " + f.getName());
-            try (InputStream in = new FileInputStream(f); OutputStream out = cr.openOutputStream(to)) {
-                if (out == null) throw new IOException("Downloads refused " + f.getName());
-                pour(in, out);
-            } catch (IOException e) {
-                cr.delete(to, null, null);
-                throw e;
-            }
-            v.clear();
-            v.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            cr.update(to, v, null, null);
-            names.add((rel.isEmpty() ? "" : rel + "/") + f.getName());
-        }
     }
 
     // ---- small things --------------------------------------------------------------------------------------------
@@ -567,13 +530,6 @@ public class MainActivity extends Activity {
             if (in != null) for (File x : in) wipe(x);
         }
         f.delete();
-    }
-
-    private static void pour(InputStream in, OutputStream out) throws IOException {
-        byte[] b = new byte[1 << 16];
-        int n;
-        while ((n = in.read(b)) > 0) out.write(b, 0, n);
-        out.flush();
     }
 
     private void copy(String label, String what) {

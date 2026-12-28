@@ -111,12 +111,18 @@ final class Fsend {
      *             command line, because other apps can read command lines.
      */
     static Run start(Context context, List<String> args, String code, Watcher watcher) throws IOException {
+        return start(context, program(context), args, code, watcher);
+    }
+
+    /** The same, for a given copy of the program. Only the workflow's test uses this directly. */
+    static Run start(Context context, File program, List<String> args, String code, Watcher watcher)
+            throws IOException {
         Context c = context.getApplicationContext();
         File home = new File(c.getFilesDir(), "home");
         home.mkdirs();
 
         List<String> command = new ArrayList<>();
-        command.add(program(c).getPath());
+        command.add(program.getPath());
         command.addAll(args);
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(home);
